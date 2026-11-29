@@ -27,9 +27,9 @@ test("no change returns the same rows", () => {
   assert.equal(applySheetDeltas(grid, {}), grid);
 });
 
-test("typedToDeltas: saved lots are not counted twice, a preview only keeps the below-zero part", () => {
-  assert.deepEqual(typedToDeltas({ a: 500 }, { a: 200 }, false), { a: 300 });
-  assert.deepEqual(typedToDeltas({ a: 500 }, { a: 200 }, true), { a: 0 });
-  assert.deepEqual(typedToDeltas({ a: -10000 }, {}, true), { a: -10000 });
-  assert.deepEqual(typedToDeltas({ a: -10000 }, {}, false), { a: -10000 });
+test("typedToDeltas: typing replaces the day's lot; empty removes an engine lot; negative goes below zero", () => {
+  assert.deepEqual(typedToDeltas({ a: 500 }, { a: 200 }), { a: 300 });
+  assert.deepEqual(typedToDeltas({ a: 0 }, { a: 25000 }), { a: -25000 });
+  assert.deepEqual(typedToDeltas({ a: 7000 }, {}), { a: 7000 });
+  assert.deepEqual(typedToDeltas({ a: -10000 }, { a: 25000 }), { a: -35000 });
 });

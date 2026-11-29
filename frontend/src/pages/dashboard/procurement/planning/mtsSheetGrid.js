@@ -35,15 +35,13 @@ export function applySheetDeltas(grid, deltaByDay) {
 }
 
 /**
- * What the typed values add on top of the grid being shown.
- * No preview: the grid holds the saved lots, so the change is typed − saved.
- * Preview open: the engine already applied the positive typed lots, so only a below-zero part is left.
+ * What the typed values add on top of the saved plan's grid. The Quantity to Dispatch cell is the
+ * day's whole lot (engine lot or yours), so the change is typed − what the grid already lands that day.
  */
-export function typedToDeltas(typedByDay, savedByDay, previewOpen) {
+export function typedToDeltas(typedByDay, plannedByDay) {
   const out = {};
   for (const [day, typed] of Object.entries(typedByDay ?? {})) {
-    const value = Number(typed);
-    out[day] = previewOpen ? Math.min(value, 0) : value - Number(savedByDay?.[day] ?? 0);
+    out[day] = Number(typed) - Number(plannedByDay?.[day] ?? 0);
   }
   return out;
 }

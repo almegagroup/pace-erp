@@ -255,14 +255,6 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
     })).sort((a, b) => a.member.localeCompare(b.member));
   }, [view, memberName]);
 
-  // Your own Quantity to Dispatch per day for the selected item (draft first, else saved).
-  const ownDispatch = useMemo(() => {
-    const map = new Map();
-    for (const l of lotDraft ?? plan?.scenario?.manual_lots ?? []) {
-      if (l.material_id === materialId && Number(l.qty_base) > 0) map.set(l.plant_eta, (map.get(l.plant_eta) ?? 0) + Number(l.qty_base));
-    }
-    return map;
-  }, [lotDraft, plan, materialId]);
   function setDispatchQty(day, value) {
     const qty = Number(value);
     const base = lotDraft ?? plan?.scenario?.manual_lots ?? [];
@@ -273,18 +265,20 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
     setTypedLots((current) => ({ ...current, [day]: qty }));
     // The table recalculates instantly (sheet rules). The engine check is a separate, explicit click.
   }
-  // Saved own lots per day: the saved grid already contains them, so only the change is added on top.
-  const savedOwnByDay = useMemo(() => {
+  // Owner 2026-11-28: like the sheet, the Quantity to Dispatch cell IS the day's lot (engine lot or yours):
+  // typing replaces it (0 / empty removes it) and the table recalculates from the saved plan's grid.
+  const plannedByDay = useMemo(() => {
     const map = {};
-    for (const l of plan?.scenario?.manual_lots ?? []) {
-      if (l.material_id === materialId && Number(l.qty_base) > 0) map[l.plant_eta] = (map[l.plant_eta] ?? 0) + Number(l.qty_base);
-    }
+    for (const row of plan?.grid ?? []) map[row.day] = Number(row.planned_lot ?? 0);
     return map;
-  }, [plan, materialId]);
+  }, [plan]);
   const sheetGrid = useMemo(
-    () => applySheetDeltas(view?.grid ?? [], typedToDeltas(typedLots, savedOwnByDay, Boolean(preview))),
-    [view, typedLots, savedOwnByDay, preview],
+    () => (Object.keys(typedLots).length
+      ? applySheetDeltas(plan?.grid ?? [], typedToDeltas(typedLots, plannedByDay))
+      : (view?.grid ?? [])),
+    [view, plan, typedLots, plannedByDay],
   );
+
 
   const predictionColumns = [
     { key: "source", label: "", width: "60px", render: (p) => (p.source === "YOU" ? <span className="bg-sky-100 px-1.5 py-0.5 text-xs font-semibold text-sky-800">You</span> : <span className="bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700">Engine</span>), copyValue: (p) => (p.source === "YOU" ? "You" : "Engine") },
@@ -311,7 +305,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
       // Sheet PLANNING "Quantity to Dispatch": the engine's lots, overwritten by typing your own.
       key: "planned_lot", label: `Quantity to Dispatch (${selUom})`, width: "180px", align: "right", filterable: false,
       render: (r) => {
-        const own = typedLots[r.day] !== undefined ? typedLots[r.day] : ownDispatch.get(r.day);
+        const own = typedLots[r.day];
         const baseShown = own ?? (r.planned_lot || "");
         // Typed and shown in the selected item's display unit; stored in base UoM.
         const shown = baseShown === "" ? "" : Math.round((Number(baseShown) / selFactor) * 1000) / 1000;
@@ -326,14 +320,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
             className={`h-6 w-24 border px-1 text-right text-xs outline-none ${own !== undefined ? "border-sky-500 bg-sky-100 font-semibold text-sky-900" : r.planned_lot ? "border-slate-300 bg-white font-semibold text-sky-800" : "border-transparent bg-transparent hover:border-slate-300"}`}
           />
         );
-        // Same day as an engine lot (or another member's lot): show the extra so the row adds up.
-        const extra = own !== undefined ? Math.round(((r.planned_lot ?? 0) - own) * 1000) / 1000 : 0;
-        return extra > 0.001 ? (
-          <span className="flex items-center justify-end gap-1">
-            {input}
-            <span className="text-[10px] text-slate-600" title="Engine lot on the same day">{`+${mqn(extra, materialId)} engine`}</span>
-          </span>
-        ) : input;
+        return input;
       },
       copyValue: (r) => (r.planned_lot ? mqn(r.planned_lot, materialId) : ""),
     },
