@@ -2371,7 +2371,7 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
     // production/dispatch for them actually happened.
     const { data: foRows, error: foErrQuery } = await serviceRoleClient
       .schema("erp_production").from("plan_feed")
-      .select("id, party_id, fo_customer_type, material_id, ordered_qty_kg")
+      .select("id, party_id, fo_customer_type, material_id, sku, ordered_qty_kg")
       .eq("company_id", companyId)
       .neq("status", "CANCELLED")
       .gte("order_date", dateFrom)
@@ -2379,6 +2379,26 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
     if (foErrQuery) throw new Error("PROD_PLAN_FEED_CATEGORY_REPORT_FAILED");
     const foCohort = (foRows ?? []) as JsonRecord[];
     const foCohortIds = foCohort.map((r) => String(r.id));
+
+    // An FO saved with only a typed SKU (material_id NULL) used to fall out of
+    // every category row, so this report's Order Qty came up short of the Total
+    // Table's (found live 2026-11-30: 9 November FOs / ~79,000 KG missing).
+    // Resolve such an FO's FG material from its SKU text (= the material's
+    // external code), exactly like the Total Table already resolves its Prodshade.
+    const skusWithoutMaterial = [...new Set(
+      foCohort.filter((r) => !toTrimmedString(r.material_id)).map((r) => toTrimmedString(r.sku)).filter(Boolean),
+    )];
+    const skuLookupValues = [...new Set(skusWithoutMaterial.flatMap((sku) => [sku, sku.toUpperCase()]))];
+    const skuMaterialRows = skuLookupValues.length > 0 ? await fetchInChunks<JsonRecord>(skuLookupValues, (chunk) => serviceRoleClient
+      .schema("erp_master").from("material_master")
+      .select("id, external_code").eq("material_type", "FG").in("external_code", chunk)) : [];
+    const materialIdBySkuText = new Map<string, string>();
+    for (const row of skuMaterialRows) {
+      const code = toTrimmedString(row.external_code).toUpperCase();
+      if (code) materialIdBySkuText.set(code, String(row.id));
+    }
+    const effectiveFoMaterialId = (fo: JsonRecord): string =>
+      toTrimmedString(fo.material_id) || materialIdBySkuText.get(toTrimmedString(fo.sku).toUpperCase()) || "";
 
     // ---- Production Qty vs Order (allocated/mapped qty against the cohort's own FOs) ----
     const allocRows = foCohortIds.length > 0 ? await fetchInChunks<JsonRecord>(foCohortIds, (chunk) => serviceRoleClient
@@ -2470,7 +2490,7 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
     const customerMap = await getCustomerMapByIds(allPartyIds);
 
     const allFgMaterialIds = [...new Set([
-      ...foCohort.map((r) => toTrimmedString(r.material_id)),
+      ...foCohort.map((r) => effectiveFoMaterialId(r)),
       ...invoiceLineRows.map((r) => toTrimmedString(r.material_id)),
     ].filter(Boolean))];
     const categoryByFgMaterialId = await resolveProdshadeCategoryMap(allFgMaterialIds);
@@ -2481,7 +2501,7 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
     for (const fo of foCohort) {
       const foId = String(fo.id);
       const party = customerMap.get(toTrimmedString(fo.party_id));
-      const category = categoryByFgMaterialId.get(toTrimmedString(fo.material_id)) ?? null;
+      const category = categoryByFgMaterialId.get(effectiveFoMaterialId(fo)) ?? null;
       const poType = resolveReportPoType(resolveFoType(fo, party) ?? "", category);
       if (!poType || !category) continue;
       bump(poType, category, "order_qty", Number(fo.ordered_qty_kg) || 0);
