@@ -105,3 +105,13 @@ Data already exists in the Item Plan response (`vendor_choices`: lead time, book
 
 ## Left to the builder
 Exact column order inside a block, how the blocks are arranged on narrow screens, how the parity test seeds its random cases.
+
+## Known drift (measured 2026-11-30, `mts_level_sim_parity.test.ts`)
+Instant replay (`mtsLevelSim.js`) vs the real planner, 4 family shapes (MHEC-like Exclusive + 2 nested Groups, single item,
+group only, zero demand):
+- No edit: equal to the engine (≤ 1 KG) in all 4 shapes.
+- One lot added: single item and group-only family equal; MHEC-like family differs on 17 of ~120 days (up to 20,000 KG), on the
+  days the engine moves a level's Min date or holds a refill back because of the extra stock. Not copied (design call 3).
+- One receipt removed (MHEC-like): equal.
+- Rules added after the first parity run: a level waiting below its Min takes the pool the day stock lands; a lot of a material
+  serves only the levels that material belongs to; a touched level runs forward on its own demand.

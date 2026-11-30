@@ -21,59 +21,114 @@ function wholeDays(stock, use) {
 
 /**
  * @param {{
- *   levels: Array<{ label: string; days: Array<{ day: string; use: number; reserve: number }> }>,
+ *   levels: Array<{ label: string; members?: string[]; target_days?: number; max_days?: number; days: Array<{ day: string; use: number; reserve: number }> }>,
  *   pool: Array<{ day: string; qty: number }>,
  *   events: Array<{ day: string; level: string; kind: string; qty: number; wanted: number; shortfall: number; pool_before?: number }>,
- *   lots: Array<{ day: string; qty: number }>,
+ *   lots: Array<{ day: string; qty: number; material?: string }>,
  * }} input  levels are narrow → broad (the engine's order); events are the engine's own top-up / waiting rows
  */
 export function simulateLevels({ levels, pool, events, lots }) {
   const days = pool.map((p) => p.day);
-  const lotByDay = new Map();
-  for (const l of lots ?? []) lotByDay.set(l.day, (lotByDay.get(l.day) ?? 0) + Number(l.qty));
   const eventsByDay = new Map();
   for (const e of events ?? []) {
     if (e.kind === "RECEIPT") continue;
     eventsByDay.set(e.day, [...(eventsByDay.get(e.day) ?? []), e]);
   }
   const order = new Map(levels.map((l, i) => [l.label, i]));
+  // A lot of a material can only serve the levels that material is a member of (a material that belongs to one group only is not
+  // free for the others). A lot without a material, or a level without a member list, is open to all.
+  const eligible = (level, material) => !material || !Array.isArray(level.members) || level.members.includes(material);
+  const restrictedness = (material) => levels.filter((l) => eligible(l, material)).length;
 
-  const delta = new Map(levels.map((l) => [l.label, 0]));     // cumulative reserve change per level
-  const lotOf = new Map(levels.map((l) => [l.label, new Map()])); // level -> day -> top-up shown as "lot"
-  let extraPool = 0;                                              // cumulative pool change vs the engine
-  const poolRows = [];
+  const extraByMat = new Map();   // positive lots the engine did not have: material -> KG waiting in the pool
+  let baseDelta = 0;              // change of the engine's own pool (negative lots, gives that differ from the engine's)
+  const lotsByDay = new Map();
+  for (const l of lots ?? []) lotsByDay.set(l.day, [...(lotsByDay.get(l.day) ?? []), l]);
+
+  const delta = new Map(levels.map((l) => [l.label, 0]));
+  const lotOf = new Map(levels.map((l) => [l.label, new Map()]));
+  const touched = new Set();
+  const lastClosing = new Map();
   const levelClosing = new Map(levels.map((l) => [l.label, new Map()]));
+  const poolRows = [];
   let note = null;
   let previousPoolEnd = null;
+  const extraSum = () => [...extraByMat.values()].reduce((a, b) => a + b, 0);
+  const eligibleExtra = (level) => [...extraByMat].filter(([m]) => eligible(level, m === "*" ? null : m)).reduce((a, [, v]) => a + v, 0);
+  // Take `qty` KG of the eligible extra, the most restricted material first (it cannot go anywhere else).
+  const takeExtra = (level, qty) => {
+    let left = qty;
+    const mats = [...extraByMat.keys()].filter((m) => eligible(level, m === "*" ? null : m)).sort((a, b) => restrictedness(a === "*" ? null : a) - restrictedness(b === "*" ? null : b));
+    for (const m of mats) {
+      if (left <= EPS) break;
+      const take = Math.min(left, extraByMat.get(m));
+      extraByMat.set(m, extraByMat.get(m) - take);
+      left -= take;
+    }
+  };
 
   for (const day of days) {
     const baselineEnd = pool.find((p) => p.day === day)?.qty ?? 0;
-    const poolBefore = previousPoolEnd === null ? (eventsByDay.get(day)?.[0]?.pool_before ?? baselineEnd) + extraPool : previousPoolEnd;
-    const lot = lotByDay.get(day) ?? 0;
-    extraPool += lot;
+    const poolBefore = previousPoolEnd === null ? (eventsByDay.get(day)?.[0]?.pool_before ?? baselineEnd) + baseDelta + extraSum() : previousPoolEnd;
+    for (const l of lotsByDay.get(day) ?? []) {
+      const qty = Number(l.qty) || 0;
+      if (qty >= 0) extraByMat.set(l.material ?? "*", (extraByMat.get(l.material ?? "*") ?? 0) + qty);
+      else baseDelta += qty;
+    }
     const todays = [...(eventsByDay.get(day) ?? [])].sort((a, b) => (order.get(a.level) ?? 99) - (order.get(b.level) ?? 99));
-    let giveChange = 0;
     if (todays.length) {
-      let available = Math.max(0, (todays[0].pool_before ?? baselineEnd) + extraPool);
+      let baseLeft = Math.max(0, (todays[0].pool_before ?? baselineEnd) + baseDelta);
       for (const e of todays) {
-        if (!order.has(e.level)) continue;
-        const give = Math.max(0, Math.min(Number(e.wanted) || 0, available));
-        available -= give;
+        const level = levels[order.get(e.level)];
+        if (!level) continue;
+        const wanted = Number(e.wanted) || 0;
+        const give = Math.max(0, Math.min(wanted, baseLeft + eligibleExtra(level)));
+        const fromBase = Math.min(give, baseLeft);
+        baseLeft -= fromBase;
+        takeExtra(level, give - fromBase);
+        baseDelta += (Number(e.qty) || 0) - fromBase;
         const change = give - (Number(e.qty) || 0);
         if (Math.abs(change) > EPS) delta.set(e.level, delta.get(e.level) + change);
         lotOf.get(e.level).set(day, give);
-        giveChange += change;
       }
     }
-    extraPool -= giveChange;
-    const raw = baselineEnd + extraPool;
+    // A level already at / below its Min that no engine event served today (it was waiting, the pool was empty) takes what the pool now
+    // holds that it may use, up to its Max — the rule the engine applies the day stock reaches the pool.
+    const served = new Set(todays.map((e) => e.level));
+    for (const l of levels) {
+      if (served.has(l.label) || !(Number(l.target_days) > 0) || !(Number(l.max_days) > 0)) continue;
+      const i = l.days.findIndex((d) => d.day === day);
+      if (i < 0) continue;
+      const start = i === 0 ? l.days[0].reserve + l.days[0].use : (levelClosing.get(l.label).get(l.days[i - 1].day) ?? 0);
+      const ahead = (n) => l.days.slice(i, i + Math.floor(n)).reduce((sum, d) => sum + d.use, 0);
+      if (start > ahead(l.target_days) + EPS) continue;
+      const wanted = ahead(l.max_days) - start;
+      const baseAvail = Math.max(0, baselineEnd + baseDelta);
+      const give = Math.max(0, Math.min(wanted, baseAvail + eligibleExtra(l)));
+      if (give <= 0.5) continue;
+      const fromBase = Math.min(give, baseAvail);
+      baseDelta -= fromBase;
+      takeExtra(l, give - fromBase);
+      delta.set(l.label, delta.get(l.label) + give);
+      lotOf.get(l.label).set(day, (lotOf.get(l.label).get(day) ?? 0) + give);
+    }
+    const raw = baselineEnd + baseDelta + extraSum();
     if (raw < -0.5 && note === null) note = `The pool would be short on ${day}; shown as 0. Check with the engine.`;
     const after = Math.max(0, raw);
     poolRows.push({ day, before: round(Math.max(0, poolBefore)), after: round(after) });
     previousPoolEnd = after;
     for (const l of levels) {
       const base = l.days.find((d) => d.day === day);
-      if (base) levelClosing.get(l.label).set(day, round(base.reserve + delta.get(l.label)));
+      if (!base) continue;
+      const prev = lastClosing.get(l.label);
+      if (Math.abs(delta.get(l.label)) > EPS) touched.add(l.label);
+      // Untouched level: the engine's own number. Once a lot has changed a level it runs forward on its own demand:
+      // closing = yesterday + received − use, never below 0 (the engine's old number assumed the old stock).
+      const closing = touched.has(l.label) && prev !== undefined
+        ? Math.max(0, prev + (lotOf.get(l.label).get(day) ?? 0) - base.use)
+        : base.reserve + (touched.has(l.label) ? delta.get(l.label) : 0);
+      levelClosing.get(l.label).set(day, round(closing));
+      lastClosing.set(l.label, closing);
     }
   }
 

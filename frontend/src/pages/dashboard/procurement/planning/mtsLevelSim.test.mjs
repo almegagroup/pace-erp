@@ -68,3 +68,13 @@ test("sheet-style days: Max = closing ÷ that day's use, Min = (opening − use)
   const r = out.levels[0].rows[1];
   assert.deepEqual([r.opening, r.use, r.closing, r.max_days, r.min_stock, r.min_days], [95, 10, 85, 8, 85, 8]);
 });
+
+test("a level that was waiting below its Min takes a lot up to its Max the day it lands", () => {
+  const d6 = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"];
+  // 10/day, Min 2 days, Max 4 days; the level sits at 15 (below Min=20) and nothing in the pool, so it is waiting.
+  const level = { label: "N", target_days: 2, max_days: 4, days: d6.map((day, i) => ({ day, use: 10, reserve: [15, 5, 0, 0, 0, 0][i] })) };
+  const out = simulateLevels({ levels: [level], pool: d6.map((day) => ({ day, qty: 0 })), events: [], lots: [{ day: "2026-12-03", qty: 100 }] });
+  assert.equal(out.levels[0].rows[2].lot, 35, "Max (4 days = 40) minus the 5 it holds when the day starts");
+  assert.equal(out.levels[0].rows[2].closing, 30, "5 held + 35 received − the day's use of 10");
+  assert.equal(out.pool[2].after, 65, "the pool keeps the rest");
+});
