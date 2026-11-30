@@ -25,6 +25,9 @@ import { lotVendorFlags } from "./mtsItemPlanLots.js";
 import { applySheetDeltas, typedToDeltas } from "./mtsSheetGrid.js";
 import MtsItemPlanLevelBlocks from "./MtsItemPlanLevelBlocks.jsx";
 import MtsItemPlanLotDetail from "./MtsItemPlanLotDetail.jsx";
+import MtsItemPlanLotsTable from "./MtsItemPlanLotsTable.jsx";
+import { levelBlocks } from "./mtsLevelBlocks.js";
+import { lotsTableRows } from "./mtsLotsTable.js";
 import { csnOptions } from "./mtsLotLegs.js";
 import { makeDisplayUnits, orderQtyText, qtyInDisplayUnit } from "./mtsOrderUnit.js";
 import { PO22_LIVE_QUERY } from "./mtsLiveQuery.js";
@@ -300,6 +303,14 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
       })())
       : (view?.grid ?? [])),
     [view, plan, typedLots, plannedByDay, csnMoves],
+  );
+  const levelModel = useMemo(
+    () => levelBlocks({ levelsDaily: plan?.levels_daily, events: plan?.waterfall?.events, typedLots, plannedByDay, materialLabel: memberName.get(materialId) ?? null, extraLots: csnExtraLots }),
+    [plan, typedLots, plannedByDay, memberName, materialId, csnExtraLots],
+  );
+  const lotRows = useMemo(
+    () => lotsTableRows({ plan, materialId, materialLabel: memberName.get(materialId) ?? null, typedLots, choices: lotChoices, sheetGrid, model: levelModel }),
+    [plan, materialId, memberName, typedLots, lotChoices, sheetGrid, levelModel],
   );
 
 
@@ -798,13 +809,9 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
           </div>
           <WaterfallVerdict waterfall={view.waterfall} futureOrders={view.future_orders} />
           <div className="grid gap-2">
-            {plan.family.is_family ? (
-              <MtsItemPlanLevelBlocks
-                plan={plan} typedLots={typedLots} plannedByDay={plannedByDay} extraLots={csnExtraLots}
-                materialLabel={memberName.get(materialId) ?? null} unitLabel={uom}
-              />
-            ) : null}
+            {plan.family.is_family ? <MtsItemPlanLevelBlocks model={levelModel} unitLabel={uom} /> : null}
             <MtsItemPlanLotDetail plan={plan} materialId={materialId} typedLots={typedLots} choices={lotChoices} onChoose={chooseLotSource} unitLabel={uom} />
+            <MtsItemPlanLotsTable rows={lotRows} levelLabels={levelModel.blocks.map((b) => b.label)} unitLabel={uom} approximate={levelModel.approximate || Object.keys(typedLots).length > 0} />
             <section className="grid content-start gap-1">
               <h3 className="text-sm font-semibold text-slate-800">Day by day {plan.family.is_family ? "(whole family)" : ""} — click a date for each member{preview ? <span className="ml-2 text-indigo-700">(PREVIEW)</span> : null}</h3>
               <ErpDenseGrid
