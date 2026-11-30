@@ -20,6 +20,10 @@ engine's own calculation is never changed.
 4. Distribution follows the owner's waterfall rules, not new rules (see below).
 5. A "Check with engine" button (the existing Preview changes) runs the real engine on the same quantities for the exact result.
 6. The screen says plainly when a number is the instant approximation.
+7. **Excel = the screen (owner 2026-11-30).** The Item Plan Excel button downloads exactly what is on screen at that moment: every
+   block with the user's typed quantities, the chosen vendor / CSN / PO, ETD and Port ETA, and the pool. Today it exports the saved
+   plan's grid only (`rows: plan?.grid`) so edits are lost. The file says in a header line that it includes unsaved changes, and
+   which numbers are the instant approximation.
 
 ## Non-goals / anti-goals
 - No change to `mts_family_planner.logic.ts` or any engine / core calculation. No change to saved plans, stock or CSN data.
