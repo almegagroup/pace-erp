@@ -38,6 +38,8 @@ import {
   todayInIndia,
 } from "./mts_requirement.handlers.ts";
 import { buildWaterfallView } from "./mts_waterfall_view.ts";
+import { buildLevelsDaily } from "./mts_item_plan_levels.logic.ts";
+import { planFamily } from "./mts_family_planner.logic.ts";
 
 type JsonRecord = Record<string, unknown>;
 const text = (value: unknown) => String(value ?? "").trim();
@@ -109,7 +111,7 @@ export async function buildItemPlan(
       rescheduleOverrides: sim.rescheduleOverrides, policyOverrides: sim.policyOverrides, arrivalFamilyOf: materialId,
       reuseLoads: sim.reuseLoads,
     });
-    const { req: reqData, projection, assembly, calendar, vendorOptions, vendorTerms, orderUnitFor, selections } = plan._internal;
+    const { req: reqData, projection, assembly, calendar, vendorOptions, vendorTerms, orderUnitFor, selections, familyInputFor } = plan._internal;
     // Order UoM (owner 2026-10-22): the same quantity in the unit it is ordered in.
     const orderFields = (id: string, vendorId: string | null | undefined, qtyBase: number) => {
       const unit = orderUnitFor(id, vendorId);
@@ -423,6 +425,16 @@ export async function buildItemPlan(
         groups: family.group_ids.map((g) => ({ group_id: g, label: groupLabel.get(g) ?? "—" })),
       },
       // Owner 2026-10-28 (docs/mts-planning/PO22-WATERFALL-OWNER-METHOD-2026-10-28.md §13): the waterfall as the user reads it.
+      // Owner 2026-11-30: each level's day-by-day record (the engine's own `level_days` of THIS family, same inputs as the shown plan)
+      // and its own demand series, for the Item Plan's level blocks. Read-only: no planning rule is changed or re-implemented here.
+      levels_daily: (() => {
+        const familyRun = planFamily({ ...familyInputFor(materialId), level_days: true });
+        return buildLevelsDaily({
+          level_days: familyRun.level_days, level_policies: familyRun.level_policies.filter((l) => (l.level_kind === "OWN" ? memberSet.has(l.level_id) : groupSet.has(l.level_id))),
+          own_demand: familyInputFor(materialId).own_demand, group_demand: familyInputFor(materialId).group_demand,
+          materialLabel: (id) => `${codeOf(id) ?? ""} ${nameOf(id)}`.trim(), groupLabel: (id) => groupLabel.get(id) ?? "—",
+        });
+      })(),
       waterfall: buildWaterfallView({
         projection, asOf: calendar.asOf, memberSet, groupSet,
         groupLabel: (id) => groupLabel.get(id) ?? "—",
