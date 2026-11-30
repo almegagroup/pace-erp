@@ -2268,6 +2268,16 @@ function normalizeCategoryGroup(rawCategory: string, poType: string): string {
   return match ? match[0].toUpperCase() : trimmed;
 }
 
+const UNCLASSIFIED_TYPE = "NOT CLASSIFIED";
+
+// Why an FO/line could not be placed under MTO / HPS / MTEST + a Prodshade category.
+function unclassifiedBucket(foType: string, poType: string | null, category: string | null): [string, string] {
+  if (toUpperTrimmedString(foType) === "MTS") return [UNCLASSIFIED_TYPE, "MTS (not in this report)"];
+  if (!poType) return [UNCLASSIFIED_TYPE, "PO Type not set"];
+  if (!category) return [UNCLASSIFIED_TYPE, "No Prodshade category"];
+  return [UNCLASSIFIED_TYPE, "Other"];
+}
+
 function resolveReportPoType(fo_customer_type: string, category: string | null): string | null {
   const type = toUpperTrimmedString(fo_customer_type);
   if (type === "MTEST" || type === "ZTEST") return "MTEST";
@@ -2472,7 +2482,7 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
     // ---- Production Qty vs Order (allocated/mapped qty against the cohort's own FOs) ----
     const allocRows = foCohortIds.length > 0 ? await fetchInChunks<JsonRecord>(foCohortIds, (chunk) => serviceRoleClient
       .schema("erp_production").from("plan_feed_packing_order_allocation")
-      .select("plan_feed_id, allocated_qty_kg").in("plan_feed_id", chunk)) : [];
+      .select("plan_feed_id, packing_order_id, allocated_qty_kg").in("plan_feed_id", chunk)) : [];
     const allocatedQtyByFoId = new Map<string, number>();
     for (const row of allocRows) {
       const foId = toTrimmedString(row.plan_feed_id);
@@ -2500,17 +2510,36 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
       dispatchedQtyByFoId.set(foId, (dispatchedQtyByFoId.get(foId) ?? 0) + (Number(line.quantity) || 0));
     }
 
-    // ---- Actual Production (Process PO verified_at within range, SFG-level --
-    // independent of the cohort, activity by its OWN date) ----
-    const { data: poRows, error: poErrQuery } = await serviceRoleClient
-      .schema("erp_production").from("process_order")
-      .select("id, po_type, stroke_master_id, actual_qty")
-      .eq("company_id", companyId)
-      .in("po_type", ["MTO", "HPS", "MTEST"])
-      .eq("status", "VERIFIED")
-      .gte("verified_at", dateFrom)
-      .lt("verified_at", dateToExclusiveEnd);
-    if (poErrQuery) throw new Error("PROD_PLAN_FEED_CATEGORY_REPORT_FAILED");
+    // ---- Actual Production (verified Process PO qty, SFG-level) -- follows the chosen
+    // Date Column: Batch PO / Batch Verify Date -> batches whose own date is in range;
+    // any other column -> the batches mapped to the cohort's FOs (each batch once). ----
+    let poRows: JsonRecord[];
+    const poSelect = "id, po_type, stroke_master_id, actual_qty";
+    if (dateColumn === "mapped_batch_po_dates" || dateColumn === "mapped_batch_verify_dates") {
+      const batchDateField = dateColumn === "mapped_batch_po_dates" ? "created_at" : "verified_at";
+      const { data: poData, error: poErrQuery } = await serviceRoleClient
+        .schema("erp_production").from("process_order")
+        .select(poSelect)
+        .eq("company_id", companyId)
+        .in("po_type", ["MTO", "HPS", "MTEST"])
+        .eq("status", "VERIFIED")
+        .gte(batchDateField, `${dateFrom}T00:00:00+05:30`)
+        .lt(batchDateField, `${dateToExclusiveEnd}T00:00:00+05:30`);
+      if (poErrQuery) throw new Error("PROD_PLAN_FEED_CATEGORY_REPORT_FAILED");
+      poRows = (poData ?? []) as JsonRecord[];
+    } else {
+      const cohortPackingIds = [...new Set(allocRows.map((r) => toTrimmedString(r.packing_order_id)).filter(Boolean))];
+      const cohortPackingRows = cohortPackingIds.length > 0 ? await fetchInChunks<JsonRecord>(cohortPackingIds, (chunk) => serviceRoleClient
+        .schema("erp_production").from("packing_order").select("process_order_id").in("id", chunk)) : [];
+      const cohortProcessOrderIds = [...new Set(cohortPackingRows.map((r) => toTrimmedString(r.process_order_id)).filter(Boolean))];
+      poRows = cohortProcessOrderIds.length > 0 ? await fetchInChunks<JsonRecord>(cohortProcessOrderIds, (chunk) => serviceRoleClient
+        .schema("erp_production").from("process_order")
+        .select(poSelect)
+        .eq("company_id", companyId)
+        .in("po_type", ["MTO", "HPS", "MTEST"])
+        .eq("status", "VERIFIED")
+        .in("id", chunk)) : [];
+    }
 
     const strokeIds = [...new Set(((poRows ?? []) as JsonRecord[]).map((r) => toTrimmedString(r.stroke_master_id)).filter(Boolean))];
     const strokeRows = strokeIds.length > 0 ? await fetchInChunks<JsonRecord>(strokeIds, (chunk) => serviceRoleClient
@@ -2526,17 +2555,41 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
       for (const row of rows) prodshadeCategoryById.set(String(row.id), toTrimmedString(row.material_category));
     }
 
-    // ---- Actual Dispatch (posted Sales Invoice's tally_invoice_date within
-    // range -- independent of the cohort, activity by its OWN date) ----
-    const { data: invRows, error: invErrQuery } = await serviceRoleClient
-      .schema("erp_procurement").from("sales_invoice")
-      .select("id, fo_id")
-      .eq("company_id", companyId)
-      .eq("status", "POSTED")
-      .not("fo_id", "is", null)
-      .gte("tally_invoice_date", dateFrom)
-      .lte("tally_invoice_date", dateTo);
-    if (invErrQuery) throw new Error("PROD_PLAN_FEED_CATEGORY_REPORT_FAILED");
+    // ---- Actual Dispatch (posted Sales Invoice qty) -- follows the chosen Date Column:
+    // Dispatch Date -> invoices whose Tally date is in range; DO Date -> invoices whose DO
+    // date is in range; any other column -> the cohort FOs' posted invoices. ----
+    let invRows: JsonRecord[];
+    if (dateColumn === "dispatch_dates") {
+      const { data: invData, error: invErrQuery } = await serviceRoleClient
+        .schema("erp_procurement").from("sales_invoice")
+        .select("id, fo_id")
+        .eq("company_id", companyId)
+        .eq("status", "POSTED")
+        .not("fo_id", "is", null)
+        .gte("tally_invoice_date", dateFrom)
+        .lte("tally_invoice_date", dateTo);
+      if (invErrQuery) throw new Error("PROD_PLAN_FEED_CATEGORY_REPORT_FAILED");
+      invRows = (invData ?? []) as JsonRecord[];
+    } else if (dateColumn === "delivery_order_dates") {
+      const { data: invData, error: invErrQuery } = await serviceRoleClient
+        .schema("erp_procurement").from("sales_invoice")
+        .select("id, fo_id, dc_id")
+        .eq("company_id", companyId)
+        .eq("status", "POSTED")
+        .not("fo_id", "is", null);
+      if (invErrQuery) throw new Error("PROD_PLAN_FEED_CATEGORY_REPORT_FAILED");
+      const allInvoices = (invData ?? []) as JsonRecord[];
+      const dcIds = [...new Set(allInvoices.map((r) => toTrimmedString(r.dc_id)).filter(Boolean))];
+      const dcRows = dcIds.length > 0 ? await fetchInChunks<JsonRecord>(dcIds, (chunk) => serviceRoleClient
+        .schema("erp_procurement").from("delivery_challan").select("id, dc_date").in("id", chunk)) : [];
+      const dcDateById = new Map(dcRows.map((r) => [String(r.id), toTrimmedString(r.dc_date)]));
+      invRows = allInvoices.filter((r) => {
+        const date = dcDateById.get(toTrimmedString(r.dc_id)) ?? "";
+        return date !== "" && date >= dateFrom && date <= dateTo;
+      });
+    } else {
+      invRows = cohortInvoiceRows;
+    }
 
     const invoiceIds = ((invRows ?? []) as JsonRecord[]).map((r) => String(r.id));
     const foIdByInvoiceId = new Map(((invRows ?? []) as JsonRecord[]).map((r) => [String(r.id), toTrimmedString(r.fo_id)]));
@@ -2571,11 +2624,15 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
       const foId = String(fo.id);
       const party = customerMap.get(toTrimmedString(fo.party_id));
       const category = categoryByFgMaterialId.get(effectiveFoMaterialId(fo)) ?? null;
-      const poType = resolveReportPoType(resolveFoType(fo, party) ?? "", category);
-      if (!poType || !category) continue;
-      bump(poType, category, "order_qty", Number(fo.ordered_qty_kg) || 0);
-      bump(poType, category, "production_qty_vs_order", allocatedQtyByFoId.get(foId) ?? 0);
-      bump(poType, category, "dispatch_qty_vs_order", dispatchedQtyByFoId.get(foId) ?? 0);
+      const foType = resolveFoType(fo, party) ?? "";
+      const poType = resolveReportPoType(foType, category);
+      // Nothing is dropped: an FO that can't be placed under MTO/HPS/MTEST + a Prodshade
+      // category lands in an explicit "Not Classified" row, so the report always adds up
+      // to the Total Table.
+      const [bucketType, bucketCategory] = poType && category ? [poType, category] : unclassifiedBucket(foType, poType, category);
+      bump(bucketType, bucketCategory, "order_qty", Number(fo.ordered_qty_kg) || 0);
+      bump(bucketType, bucketCategory, "production_qty_vs_order", allocatedQtyByFoId.get(foId) ?? 0);
+      bump(bucketType, bucketCategory, "dispatch_qty_vs_order", dispatchedQtyByFoId.get(foId) ?? 0);
     }
 
     // Actual Production (independent of cohort)
@@ -2583,7 +2640,10 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
       const prodshadeId = prodshadeIdByStrokeId.get(toTrimmedString(po.stroke_master_id));
       const category = prodshadeId ? (prodshadeCategoryById.get(prodshadeId) ?? null) : null;
       const poType = toUpperTrimmedString(po.po_type);
-      if (!category) continue;
+      if (!category) {
+        bump(UNCLASSIFIED_TYPE, "No Prodshade category", "actual_production_qty", Number(po.actual_qty) || 0);
+        continue;
+      }
       bump(poType, category, "actual_production_qty", Number(po.actual_qty) || 0);
     }
 
@@ -2593,19 +2653,20 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
       const partyId = foId ? partyIdByFoId.get(foId) : undefined;
       const party = partyId ? customerMap.get(partyId) : undefined;
       const category = categoryByFgMaterialId.get(toTrimmedString(line.material_id)) ?? null;
-      const poType = resolveReportPoType(resolveFoType(foId ? dispatchFoById.get(foId) : undefined, party) ?? "", category);
-      if (!poType || !category) continue;
-      bump(poType, category, "actual_dispatch_qty", Number(line.quantity) || 0);
+      const dispatchFoType = resolveFoType(foId ? dispatchFoById.get(foId) : undefined, party) ?? "";
+      const poType = resolveReportPoType(dispatchFoType, category);
+      const [bucketType, bucketCategory] = poType && category ? [poType, category] : unclassifiedBucket(dispatchFoType, poType, category);
+      bump(bucketType, bucketCategory, "actual_dispatch_qty", Number(line.quantity) || 0);
     }
 
     // ---- Build PO Type -> Category Group -> leaf Category rows, with a Group
     // Total row (always, even for a single-member group) and a PO Type Total row.
-    const PO_TYPE_ORDER = ["MTO", "HPS", "MTEST"];
+    const PO_TYPE_ORDER = ["MTO", "HPS", "MTEST", UNCLASSIFIED_TYPE];
     type LeafRow = { po_type: string; leaf_category: string; group: string } & Metric;
     const leafRows: LeafRow[] = [];
     for (const [key, metric] of metricsByKey) {
       const [poType, leafCategory] = key.split("|");
-      leafRows.push({ po_type: poType, leaf_category: leafCategory, group: normalizeCategoryGroup(leafCategory, poType), ...metric });
+      leafRows.push({ po_type: poType, leaf_category: leafCategory, group: poType === UNCLASSIFIED_TYPE ? leafCategory : normalizeCategoryGroup(leafCategory, poType), ...metric });
     }
 
     function addMetric(target: Metric, source: Metric) {

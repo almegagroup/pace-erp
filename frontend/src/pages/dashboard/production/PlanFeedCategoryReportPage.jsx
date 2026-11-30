@@ -160,7 +160,7 @@ export default function PlanFeedCategoryReportSection() {
           </label>
         </div>
         <p className="mt-2 text-[11px] text-slate-400">
-          {`Order, Production and Dispatch (vs Order) cover FOs whose ${dateColumnLabel} is in range. Actual Production / Actual Dispatch use their own dates.`}
+          {`Every column follows ${dateColumnLabel}. "Not Classified" holds FOs with no PO Type or Prodshade category.`}
         </p>
       </ErpSectionCard>
       <ErpSectionCard
