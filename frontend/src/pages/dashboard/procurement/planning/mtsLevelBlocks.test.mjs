@@ -1,0 +1,31 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { levelBlocks } from "./mtsLevelBlocks.js";
+
+const days = ["2026-12-01", "2026-12-02", "2026-12-03"];
+const levelsDaily = {
+  levels: [
+    { level_kind: "OWN", label: "Exclusive — A", members: ["A"], target_days: 2, max_days: 4, critical_days: 1, days: days.map((day, i) => ({ day, use: 10, reserve: [90, 80, 70][i] })) },
+    { level_kind: "GROUP", label: "G", members: ["A", "B"], target_days: 2, max_days: 4, critical_days: 1, days: days.map((day, i) => ({ day, use: 20, reserve: [190, 170, 150][i] })) },
+  ],
+  pool: days.map((day) => ({ day, qty: 500 })),
+};
+
+test("family: one block per level (narrow first) plus the Pool rows, labelled with Min / Max / Critical", () => {
+  const out = levelBlocks({ levelsDaily, events: [], typedLots: {}, plannedByDay: {}, materialLabel: "A" });
+  assert.deepEqual(out.blocks.map((b) => b.label), ["Exclusive — A", "G"]);
+  assert.deepEqual([out.blocks[1].min_days, out.blocks[1].max_days, out.blocks[1].critical_days], [2, 4, 1]);
+  assert.equal(out.pool.length, 3);
+  assert.equal(out.approximate, false);
+});
+
+test("a typed quantity changes the Pool and marks the numbers approximate; the saved lot is not counted twice", () => {
+  const out = levelBlocks({ levelsDaily, events: [], typedLots: { "2026-12-02": 300 }, plannedByDay: { "2026-12-02": 100 }, materialLabel: "A" });
+  assert.deepEqual(out.pool.map((p) => p.after), [500, 700, 700], "300 typed − 100 already in the plan = +200");
+  assert.equal(out.approximate, true);
+});
+
+test("an item with no level data renders no blocks", () => {
+  assert.deepEqual(levelBlocks({ levelsDaily: null, events: [], typedLots: {}, plannedByDay: {}, materialLabel: null }).blocks, []);
+  assert.deepEqual(levelBlocks({ levelsDaily: { levels: [], pool: [] }, events: [], typedLots: {}, plannedByDay: {}, materialLabel: null }).blocks, []);
+});

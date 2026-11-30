@@ -23,6 +23,7 @@ import { getMtsItemPlan, getMtsItemPlanOtherCompanies, getMtsPlanning, listMtsIt
 import { TargetWhatIf, VendorDateCompare } from "./MtsItemPlanWhatIf.jsx";
 import { lotVendorFlags } from "./mtsItemPlanLots.js";
 import { applySheetDeltas, typedToDeltas } from "./mtsSheetGrid.js";
+import MtsItemPlanLevelBlocks from "./MtsItemPlanLevelBlocks.jsx";
 import { makeDisplayUnits, orderQtyText, qtyInDisplayUnit } from "./mtsOrderUnit.js";
 import { PO22_LIVE_QUERY } from "./mtsLiveQuery.js";
 import MtsWaterfallPanel, { WaterfallVerdict } from "./MtsWaterfallPanel.jsx";
@@ -775,6 +776,12 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
           </div>
           <WaterfallVerdict waterfall={view.waterfall} futureOrders={view.future_orders} />
           <div className="grid gap-2">
+            {plan.family.is_family ? (
+              <MtsItemPlanLevelBlocks
+                plan={plan} typedLots={typedLots} plannedByDay={plannedByDay}
+                materialLabel={memberName.get(materialId) ?? null} unitLabel={uom}
+              />
+            ) : null}
             <section className="grid content-start gap-1">
               <h3 className="text-sm font-semibold text-slate-800">Day by day {plan.family.is_family ? "(whole family)" : ""} — click a date for each member{preview ? <span className="ml-2 text-indigo-700">(PREVIEW)</span> : null}</h3>
               <ErpDenseGrid
