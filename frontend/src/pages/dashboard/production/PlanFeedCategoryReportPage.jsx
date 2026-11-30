@@ -2,8 +2,8 @@
  * File-ID: 27.5-REPORT
  * File-Path: frontend/src/pages/dashboard/production/PlanFeedCategoryReportPage.jsx
  * Purpose: Plan Feed "Report" -- read-only, always-live PO Type x Category
- *          summary. Date Range = the Order Date window, which picks an FO
- *          cohort. Against that SAME cohort (regardless of when
+ *          summary. Date Range applies to the user-chosen Date Column (default
+ *          Order Date), which picks an FO cohort. Against that SAME cohort (regardless of when
  *          production/dispatch actually happened): Order Qty, Production
  *          Qty (vs Order), Dispatch Qty (vs Order). Two more columns are
  *          independent of the cohort -- Actual Production / Actual Dispatch
@@ -24,10 +24,23 @@ import { useQuery } from "@tanstack/react-query";
 import TransactionCompanySelector from "../../../components/inputs/TransactionCompanySelector.jsx";
 import { resolveDefaultTransactionCompanyId } from "../../../components/inputs/transactionCompanyRuntime.js";
 import ErpDenseGrid from "../../../components/data/ErpDenseGrid.jsx";
+import ErpComboboxField from "../../../components/forms/ErpComboboxField.jsx";
 import { ErpSectionCard } from "../../../components/templates/ErpScreenScaffold.jsx";
 import { useMenu } from "../../../context/useMenu.js";
 import { pushToast } from "../../../store/uiToast.js";
 import { getPlanFeedCategoryReport } from "./prodApi.js";
+
+// Same choices as the Total Table's "Date Column".
+const DATE_COLUMN_OPTIONS = [
+  { value: "order_date", label: "Order Date" },
+  { value: "scheduled_delivery_date", label: "Del. Date" },
+  { value: "order_confirmation_date", label: "Order Confirmation Date" },
+  { value: "formula_confirmation_date", label: "Formula Confirmation Date" },
+  { value: "mapped_batch_po_dates", label: "Batch PO Date" },
+  { value: "mapped_batch_verify_dates", label: "Batch Verify Date" },
+  { value: "delivery_order_dates", label: "DO Date" },
+  { value: "dispatch_dates", label: "Dispatch Date" },
+];
 
 function firstDayOfMonthIso() {
   const now = new Date();
@@ -64,13 +77,15 @@ export default function PlanFeedCategoryReportSection() {
   const [search, setSearch] = useState("");
   const [dateFrom, setDateFrom] = useState(firstDayOfMonthIso());
   const [dateTo, setDateTo] = useState(todayIso());
+  const [dateColumn, setDateColumn] = useState("order_date");
+  const dateColumnLabel = DATE_COLUMN_OPTIONS.find((option) => option.value === dateColumn)?.label ?? "Order Date";
   const [exporting, setExporting] = useState(false);
 
   const effectiveCompanyId = companyId || resolveDefaultTransactionCompanyId(runtimeContext);
 
   const reportQ = useQuery({
-    queryKey: ["plan-feed-category-report", effectiveCompanyId, dateFrom, dateTo],
-    queryFn: () => getPlanFeedCategoryReport({ company_id: effectiveCompanyId, date_from: dateFrom, date_to: dateTo }),
+    queryKey: ["plan-feed-category-report", effectiveCompanyId, dateFrom, dateTo, dateColumn],
+    queryFn: () => getPlanFeedCategoryReport({ company_id: effectiveCompanyId, date_from: dateFrom, date_to: dateTo, date_column: dateColumn }),
     select: (data) => (Array.isArray(data) ? data : []),
     enabled: Boolean(effectiveCompanyId && dateFrom && dateTo),
   });
@@ -97,7 +112,7 @@ export default function PlanFeedCategoryReportSection() {
     try {
       const { downloadColoredExcelFile } = await import("../../../shared/downloadColoredExcelFile.js");
       await downloadColoredExcelFile({
-        fileName: `plan_feed_report_${dateFrom}_to_${dateTo}.xlsx`,
+        fileName: `plan_feed_report_${dateColumn}_${dateFrom}_to_${dateTo}.xlsx`,
         sheetName: "Plan Feed Report",
         columns,
         rows,
@@ -115,7 +130,7 @@ export default function PlanFeedCategoryReportSection() {
   return (
     <>
       <ErpSectionCard title="Filters">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
           <TransactionCompanySelector runtimeContext={runtimeContext} value={companyId} onChange={setCompanyId} label="Company" hint="" />
           <label className="text-xs text-slate-500">
             Search
@@ -127,6 +142,12 @@ export default function PlanFeedCategoryReportSection() {
               className="mt-1 h-9 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-sky-500"
             />
           </label>
+          <div className="text-xs text-slate-500">
+            Date Column
+            <div className="mt-1">
+              <ErpComboboxField value={dateColumn} onChange={setDateColumn} options={DATE_COLUMN_OPTIONS} hideBlank />
+            </div>
+          </div>
           <label className="text-xs text-slate-500">
             Date From
             <input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)}
@@ -139,7 +160,7 @@ export default function PlanFeedCategoryReportSection() {
           </label>
         </div>
         <p className="mt-2 text-[11px] text-slate-400">
-          Date Range = Order Date, picking an FO cohort. Order Qty, Production Qty (vs Order) and Dispatch Qty (vs Order) are all measured against that SAME cohort, regardless of when production/dispatch actually happened. Actual Production and Actual Dispatch are independent -- activity that happened within the date range by its own date (Process PO Verify date / posted Invoice's Tally Invoice Date), regardless of which order it relates to.
+          {`Order, Production and Dispatch (vs Order) cover FOs whose ${dateColumnLabel} is in range. Actual Production / Actual Dispatch use their own dates.`}
         </p>
       </ErpSectionCard>
       <ErpSectionCard

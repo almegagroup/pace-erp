@@ -2330,7 +2330,60 @@ async function resolveProdshadeCategoryMap(fgMaterialIds: string[]): Promise<Map
   return result;
 }
 
-// GET /api/production/plan-feed/category-report?company_id=&date_from=&date_to=
+// Which FO date the Report's date range applies to (same choices as the Total Table's
+// "Date Column"). The first four are plan_feed columns; the rest are derived per FO.
+const REPORT_DIRECT_DATE_COLUMNS = new Set(["order_date", "scheduled_delivery_date", "order_confirmation_date", "formula_confirmation_date"]);
+const REPORT_DERIVED_DATE_COLUMNS = new Set(["delivery_order_dates", "dispatch_dates", "mapped_batch_po_dates", "mapped_batch_verify_dates"]);
+
+// FO ids having at least one derived date inside [dateFrom, dateTo] (IST calendar days).
+async function resolveReportCohortFoIdsByDerivedDate(companyId: string, column: string, dateFrom: string, dateTo: string): Promise<string[]> {
+  const fromTs = `${dateFrom}T00:00:00+05:30`;
+  const toExclusiveTs = `${addDaysIso(dateTo, 1)}T00:00:00+05:30`;
+  const foIds = new Set<string>();
+
+  if (column === "dispatch_dates" || column === "delivery_order_dates") {
+    // Same basis as the Total Table: only DOs/invoices that were actually POSTED.
+    const { data, error } = await serviceRoleClient
+      .schema("erp_procurement").from("sales_invoice")
+      .select("fo_id, dc_id, tally_invoice_date")
+      .eq("company_id", companyId).eq("status", "POSTED").not("fo_id", "is", null);
+    if (error) throw new Error("PROD_PLAN_FEED_CATEGORY_REPORT_FAILED");
+    const invoices = (data ?? []) as JsonRecord[];
+    if (column === "dispatch_dates") {
+      for (const row of invoices) {
+        const date = toTrimmedString(row.tally_invoice_date);
+        if (date && date >= dateFrom && date <= dateTo) foIds.add(toTrimmedString(row.fo_id));
+      }
+    } else {
+      const dcIds = [...new Set(invoices.map((r) => toTrimmedString(r.dc_id)).filter(Boolean))];
+      const dcRows = dcIds.length > 0 ? await fetchInChunks<JsonRecord>(dcIds, (chunk) => serviceRoleClient
+        .schema("erp_procurement").from("delivery_challan").select("id, dc_date").in("id", chunk)) : [];
+      const dcDateById = new Map(dcRows.map((r) => [String(r.id), toTrimmedString(r.dc_date)]));
+      for (const row of invoices) {
+        const date = dcDateById.get(toTrimmedString(row.dc_id)) ?? "";
+        if (date && date >= dateFrom && date <= dateTo) foIds.add(toTrimmedString(row.fo_id));
+      }
+    }
+  } else {
+    const dateField = column === "mapped_batch_po_dates" ? "created_at" : "verified_at";
+    const { data: poRows, error: poError } = await serviceRoleClient
+      .schema("erp_production").from("process_order")
+      .select("id").eq("company_id", companyId).not("batch_number", "is", null)
+      .gte(dateField, fromTs).lt(dateField, toExclusiveTs);
+    if (poError) throw new Error("PROD_PLAN_FEED_CATEGORY_REPORT_FAILED");
+    const processOrderIds = ((poRows ?? []) as JsonRecord[]).map((r) => String(r.id));
+    const packingRows = processOrderIds.length > 0 ? await fetchInChunks<JsonRecord>(processOrderIds, (chunk) => serviceRoleClient
+      .schema("erp_production").from("packing_order").select("id").in("process_order_id", chunk)) : [];
+    const packingIds = packingRows.map((r) => String(r.id));
+    const allocRows = packingIds.length > 0 ? await fetchInChunks<JsonRecord>(packingIds, (chunk) => serviceRoleClient
+      .schema("erp_production").from("plan_feed_packing_order_allocation").select("plan_feed_id").in("packing_order_id", chunk)) : [];
+    for (const row of allocRows) foIds.add(toTrimmedString(row.plan_feed_id));
+  }
+  foIds.delete("");
+  return [...foIds];
+}
+
+// GET /api/production/plan-feed/category-report?company_id=&date_from=&date_to=&date_column=
 export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandlerContext): Promise<Response> {
   try {
     assertProdReadRole(ctx);
@@ -2338,6 +2391,10 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
     const companyId = toTrimmedString(url.searchParams.get("company_id") ?? "");
     const dateFrom = toTrimmedString(url.searchParams.get("date_from") ?? "");
     const dateTo = toTrimmedString(url.searchParams.get("date_to") ?? "");
+    const dateColumn = toTrimmedString(url.searchParams.get("date_column") ?? "") || "order_date";
+    if (!REPORT_DIRECT_DATE_COLUMNS.has(dateColumn) && !REPORT_DERIVED_DATE_COLUMNS.has(dateColumn)) {
+      return foErr(req, ctx, "PROD_PLAN_FEED_CATEGORY_REPORT_DATE_COLUMN_INVALID", 400, "Unknown date column.");
+    }
     if (!companyId) return foErr(req, ctx, "PROD_PLAN_FEED_CATEGORY_REPORT_COMPANY_REQUIRED", 400, "company_id is required");
     if (!dateFrom || !dateTo) return foErr(req, ctx, "PROD_PLAN_FEED_CATEGORY_REPORT_DATE_RANGE_REQUIRED", 400, "date_from and date_to are required");
     try {
@@ -2366,18 +2423,30 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
       metricsByKey.set(key, entry);
     }
 
-    // ---- FO cohort (order_date within range) -- everything in the first 3
+    // ---- FO cohort (the chosen date column within range; default order_date) -- everything in the first 3
     // metrics is measured against THIS SAME set of orders, regardless of when
     // production/dispatch for them actually happened.
-    const { data: foRows, error: foErrQuery } = await serviceRoleClient
-      .schema("erp_production").from("plan_feed")
-      .select("id, party_id, fo_customer_type, material_id, sku, ordered_qty_kg")
-      .eq("company_id", companyId)
-      .neq("status", "CANCELLED")
-      .gte("order_date", dateFrom)
-      .lte("order_date", dateTo);
-    if (foErrQuery) throw new Error("PROD_PLAN_FEED_CATEGORY_REPORT_FAILED");
-    const foCohort = (foRows ?? []) as JsonRecord[];
+    const cohortColumns = "id, party_id, fo_customer_type, material_id, sku, ordered_qty_kg";
+    let foCohort: JsonRecord[];
+    if (REPORT_DIRECT_DATE_COLUMNS.has(dateColumn)) {
+      const { data: foRows, error: foErrQuery } = await serviceRoleClient
+        .schema("erp_production").from("plan_feed")
+        .select(cohortColumns)
+        .eq("company_id", companyId)
+        .neq("status", "CANCELLED")
+        .gte(dateColumn, dateFrom)
+        .lte(dateColumn, dateTo);
+      if (foErrQuery) throw new Error("PROD_PLAN_FEED_CATEGORY_REPORT_FAILED");
+      foCohort = (foRows ?? []) as JsonRecord[];
+    } else {
+      const derivedFoIds = await resolveReportCohortFoIdsByDerivedDate(companyId, dateColumn, dateFrom, dateTo);
+      foCohort = derivedFoIds.length > 0 ? await fetchInChunks<JsonRecord>(derivedFoIds, (chunk) => serviceRoleClient
+        .schema("erp_production").from("plan_feed")
+        .select(cohortColumns)
+        .eq("company_id", companyId)
+        .neq("status", "CANCELLED")
+        .in("id", chunk)) : [];
+    }
     const foCohortIds = foCohort.map((r) => String(r.id));
 
     // An FO saved with only a typed SKU (material_id NULL) used to fall out of
