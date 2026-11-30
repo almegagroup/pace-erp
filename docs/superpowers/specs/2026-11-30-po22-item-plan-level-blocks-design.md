@@ -1,6 +1,6 @@
 # PO22 Item Plan — level blocks with instant pool distribution (design)
 
-Date: 2026-11-30. Status: DRAFT for owner approval. Nothing built.
+Date: 2026-11-30. Status: APPROVED by the owner 2026-11-30 (level blocks, lot detail block, Excel = screen, Lots table, call 5 below). Nothing built yet.
 Related: `docs/mts-planning/PO22-WATERFALL-OWNER-METHOD-2026-10-28.md` (§1–5, 8, 12.6),
 `docs/mts-planning/PO22-ITEM-PLAN-OPEN-ISSUES-2026-11-30.md`.
 
