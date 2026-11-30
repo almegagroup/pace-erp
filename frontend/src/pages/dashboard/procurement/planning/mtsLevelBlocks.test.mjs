@@ -34,3 +34,10 @@ test("a CSN brought to another date: its quantity comes off its own date's pool 
   const out = levelBlocks({ levelsDaily, events: [], typedLots: { "2026-12-03": 200 }, plannedByDay: {}, materialLabel: "A", extraLots: [{ day: "2026-12-02", qty: -200 }] });
   assert.deepEqual(out.pool.map((p) => p.after), [500, 300, 500]);
 });
+
+test("a family with one level only still renders that block and the Pool", () => {
+  const one = { levels: [levelsDaily.levels[0]], pool: levelsDaily.pool };
+  const out = levelBlocks({ levelsDaily: one, events: [], typedLots: {}, plannedByDay: {}, materialLabel: "A" });
+  assert.deepEqual(out.blocks.map((b) => b.label), ["Exclusive — A"]);
+  assert.equal(out.pool.length, 3);
+});

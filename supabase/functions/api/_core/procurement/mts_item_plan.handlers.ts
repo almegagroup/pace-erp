@@ -428,12 +428,19 @@ export async function buildItemPlan(
       // Owner 2026-11-30: each level's day-by-day record (the engine's own `level_days` of THIS family, same inputs as the shown plan)
       // and its own demand series, for the Item Plan's level blocks. Read-only: no planning rule is changed or re-implemented here.
       levels_daily: (() => {
-        const familyRun = planFamily({ ...familyInputFor(materialId), level_days: true });
-        return buildLevelsDaily({
-          level_days: familyRun.level_days, level_policies: familyRun.level_policies.filter((l) => (l.level_kind === "OWN" ? memberSet.has(l.level_id) : groupSet.has(l.level_id))),
-          own_demand: familyInputFor(materialId).own_demand, group_demand: familyInputFor(materialId).group_demand,
-          materialLabel: (id) => `${codeOf(id) ?? ""} ${nameOf(id)}`.trim(), groupLabel: (id) => groupLabel.get(id) ?? "—",
-        });
+        try {
+          const familyInput = familyInputFor(materialId);
+          const familyRun = planFamily({ ...familyInput, level_days: true });
+          return buildLevelsDaily({
+            level_days: familyRun.level_days, level_policies: familyRun.level_policies.filter((l) => (l.level_kind === "OWN" ? memberSet.has(l.level_id) : groupSet.has(l.level_id))),
+            own_demand: familyInput.own_demand, group_demand: familyInput.group_demand,
+            materialLabel: (id) => `${codeOf(id) ?? ""} ${nameOf(id)}`.trim(), groupLabel: (id) => groupLabel.get(id) ?? "—",
+          });
+        } catch (error) {
+          // The level blocks are an extra view: if this family-scoped run fails, the rest of the Item Plan must still load.
+          console.log(JSON.stringify({ event: "MTS_ITEM_PLAN_LEVELS_FAILED", material_id: materialId, message: error instanceof Error ? error.message : String(error) }));
+          return null;
+        }
       })(),
       waterfall: buildWaterfallView({
         projection, asOf: calendar.asOf, memberSet, groupSet,

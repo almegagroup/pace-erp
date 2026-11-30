@@ -686,17 +686,14 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
     }
   }
 
+  // Owner 2026-11-30: Excel = the screen — the day table, every level, the Pool and the Lots exactly as shown now, with the user's
+  // typed quantities / chosen CSN; the file says so when it includes unsaved changes.
   async function exportExcel() {
     try {
-      const { downloadColoredExcelFile } = await import("../../../../shared/downloadColoredExcelFile.js");
-      await downloadColoredExcelFile({
-        // File name carries the material code, never its UUID.
-        fileName: `po22_item_plan_${String(memberName.get(materialId) ?? "item").split(" ")[0].replace(/[^A-Za-z0-9_-]/g, "") || "item"}_${asOf}.xlsx`,
-        sheetName: "Item Plan",
-        columns: gridColumns.map((c) => ({ key: c.key, label: c.label, width: c.width, align: c.align })),
-        rows: plan?.grid ?? [],
-        getCellValue: (row, column) => gridColumns.find((c) => c.key === column.key)?.copyValue?.(row) ?? row[column.key] ?? "",
-        preambleRows: [
+      const [{ default: ExcelJS }, { buildItemPlanWorkbook }] = await Promise.all([import("exceljs"), import("./mtsItemPlanExcel.js")]);
+      const code = String(memberName.get(materialId) ?? "item").split(" ")[0].replace(/[^A-Za-z0-9_-]/g, "") || "item";
+      const workbook = buildItemPlanWorkbook(ExcelJS, {
+        title: [
           ["Company", companyText ?? ""],
           ["Item", memberName.get(materialId) ?? ""],
           ["Family members", (plan?.members ?? []).map((m) => `${m.material_code ?? ""} ${m.material_name}`.trim()).join("; ")],
@@ -704,7 +701,22 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
           ["Horizon end", plan?.calendar?.horizon_end ?? ""],
           ["Coverage rule", plan?.family?.is_family ? "Family allocator coverage" : "Max/Min Days = active approved-demand coverage; zero-demand dates carry physical stock forward separately."],
         ],
+        dayColumns: gridColumns.map((c) => ({ key: c.key, label: c.label })),
+        dayRows: sheetGrid,
+        getDayCell: (row, column) => gridColumns.find((c) => c.key === column.key)?.copyValue?.(row) ?? row[column.key] ?? "",
+        levelModel, lotRows, unitLabel: uom,
+        unsaved: Object.keys(typedLots).length > 0 || csnMoves.length > 0 || Boolean(preview),
+        approximate: levelModel.approximate,
       });
+      const buffer = await workbook.xlsx.writeBuffer();
+      const url = window.URL.createObjectURL(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `po22_item_plan_${code}_${asOf}.xlsx`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      window.URL.revokeObjectURL(url);
     } catch (error) {
       pushToast({ message: errorText(error), tone: "error" });
     }
