@@ -38,11 +38,6 @@ type JsonRecord = Record<string, unknown>;
 
 const QTY_TOL = 0.0005;
 
-function isMtestParty(party: JsonRecord | undefined): boolean {
-  const type = toUpperTrimmedString(party?.fo_customer_type);
-  return type === "MTEST" || type === "ZTEST";
-}
-
 const FO_CUSTOMER_TYPES = new Set(["MTO_HPS", "MTS", "MTEST"]);
 
 function normalizeFoType(value: unknown): string | null {
@@ -51,10 +46,11 @@ function normalizeFoType(value: unknown): string | null {
   return FO_CUSTOMER_TYPES.has(type) ? type : null;
 }
 
-// An FO's own PO Type is captured on plan_feed at create (and re-captured only
-// when its party is changed or the type is edited on the FO itself) so that a
-// later edit of the PARTY's type can never silently re-type past FOs (found
-// live 2026-11-30). FOs older than the column fall back to the party's type.
+// An FO's own PO Type lives on plan_feed: chosen per order at Create and
+// editable on the FO itself (Edit FO). It is independent of the party -- one
+// party can have FOs of different types, and editing a party's type can never
+// silently re-type past FOs (found live 2026-11-30). FOs older than the column
+// fall back to the party's type.
 function resolveFoType(fo: JsonRecord | undefined, party: JsonRecord | undefined): string | null {
   return normalizeFoType(fo?.fo_customer_type) ?? normalizeFoType(party?.fo_customer_type);
 }
@@ -643,13 +639,18 @@ export async function createPlanFeedHandler(req: Request, ctx: ProdHandlerContex
       return foErr(req, ctx, "PROD_PLAN_FEED_ADDRESS_PARTY_MISMATCH", 422, "Selected address must be an active address of the selected party.");
     }
 
-    // Capture the FO's own PO Type now, from its party's current type.
+    // The FO's own PO Type, chosen by the user for THIS order (one party can have
+    // FOs of different types). Falls back to the party's type only if not sent.
     const createParty = (await getCustomerMapByIds([partyId])).get(partyId);
+    const explicitCreateType = normalizeFoType(body.fo_customer_type);
+    if (body.fo_customer_type !== undefined && body.fo_customer_type !== "" && !explicitCreateType) {
+      return foErr(req, ctx, "PROD_PLAN_FEED_TYPE_INVALID", 422, "PO Type must be MTO/HPS, MTS or MTEST.");
+    }
     const { data, error } = await serviceRoleClient
       .schema("erp_production").from("plan_feed")
       .insert({
         company_id: companyId,
-        fo_customer_type: normalizeFoType(createParty?.fo_customer_type),
+        fo_customer_type: explicitCreateType ?? normalizeFoType(createParty?.fo_customer_type),
         fo_number: foNumber,
         original_fo_number: foNumber,
         order_serial_number: orderSerialNumber,
@@ -789,20 +790,7 @@ async function updatePlanFeed(req: Request, ctx: ProdHandlerContext, mtestOnly: 
     // desync from party_id, regardless of what any future caller sends.
     if (body.party_id !== undefined) {
       const newPartyId = toTrimmedString(body.party_id) || null;
-      if (mtestOnly) {
-        const newParty = newPartyId ? (await getCustomerMapByIds([newPartyId])).get(newPartyId) : undefined;
-        if (!isMtestParty(newParty)) {
-          return foErr(req, ctx, "PROD_PLAN_FEED_MTEST_ONLY", 422, "An MTEST FO must remain assigned to an MTEST party.");
-        }
-      }
       updates.party_id = newPartyId;
-      // Re-capture the FO's type ONLY when the party actually changes. The Edit
-      // FO save always sends party_id, so an unchanged party must not pick up
-      // whatever type that party has been switched to since.
-      if (newPartyId !== (toTrimmedString((existing as JsonRecord).party_id) || null) && newPartyId) {
-        const newPartyForType = (await getCustomerMapByIds([newPartyId])).get(newPartyId);
-        updates.fo_customer_type = normalizeFoType(newPartyForType?.fo_customer_type);
-      }
       // An address belongs to exactly one party. Do not carry an old party's
       // destination forward when the FO party changes.
       if (body.customer_address_id === undefined) updates.customer_address_id = null;
