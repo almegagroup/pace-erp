@@ -14,10 +14,10 @@ const GRID_PROPS = { cellNavigate: true, columnFilter: true, searchBar: true, st
 const q = (value) => (value === null || value === undefined || value === "" ? "" : Number(value).toLocaleString("en-IN", { maximumFractionDigits: 3 }));
 const d = (value) => (value === null || value === undefined ? "—" : String(value));
 
-export default function MtsItemPlanLevelBlocks({ plan, typedLots, plannedByDay, materialLabel, unitLabel }) {
+export default function MtsItemPlanLevelBlocks({ plan, typedLots, plannedByDay, materialLabel, unitLabel, extraLots }) {
   const model = useMemo(
-    () => levelBlocks({ levelsDaily: plan?.levels_daily, events: plan?.waterfall?.events, typedLots, plannedByDay, materialLabel }),
-    [plan, typedLots, plannedByDay, materialLabel],
+    () => levelBlocks({ levelsDaily: plan?.levels_daily, events: plan?.waterfall?.events, typedLots, plannedByDay, materialLabel, extraLots }),
+    [plan, typedLots, plannedByDay, materialLabel, extraLots],
   );
   if (!model.blocks.length) return null;
   const uom = unitLabel ? ` (${unitLabel})` : "";

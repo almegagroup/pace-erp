@@ -24,6 +24,8 @@ import { TargetWhatIf, VendorDateCompare } from "./MtsItemPlanWhatIf.jsx";
 import { lotVendorFlags } from "./mtsItemPlanLots.js";
 import { applySheetDeltas, typedToDeltas } from "./mtsSheetGrid.js";
 import MtsItemPlanLevelBlocks from "./MtsItemPlanLevelBlocks.jsx";
+import MtsItemPlanLotDetail from "./MtsItemPlanLotDetail.jsx";
+import { csnOptions } from "./mtsLotLegs.js";
 import { makeDisplayUnits, orderQtyText, qtyInDisplayUnit } from "./mtsOrderUnit.js";
 import { PO22_LIVE_QUERY } from "./mtsLiveQuery.js";
 import MtsWaterfallPanel, { WaterfallVerdict } from "./MtsWaterfallPanel.jsx";
@@ -108,7 +110,9 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
   const [lotDraft, setLotDraft] = useState(null);
   // Owner 2026-11-28: what the user typed in Quantity to Dispatch (base UoM, may be negative); the table recalculates from it at once.
   const [typedLots, setTypedLots] = useState({});
-  useEffect(() => { if (lotDraft === null) setTypedLots({}); }, [lotDraft]);
+  // Owner 2026-11-30: per typed day, where the lot comes from — a new order (vendor) or an existing not-yet-shipped CSN / PO.
+  const [lotChoices, setLotChoices] = useState({});
+  useEffect(() => { if (lotDraft === null) { setTypedLots({}); setLotChoices({}); } }, [lotDraft]);
   const [question, setQuestion] = useState("");
   const [aiResult, setAiResult] = useState(null);
   const [aiBusy, setAiBusy] = useState(false);
@@ -266,6 +270,20 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
     setTypedLots((current) => ({ ...current, [day]: qty }));
     // The table recalculates instantly (sheet rules). The engine check is a separate, explicit click.
   }
+  function chooseLotSource(day, patch) {
+    setLotChoices((current) => ({ ...current, [day]: { source: "NEW", vendorId: "", csnKey: "", ...current[day], ...patch } }));
+    if (patch.csnKey) {
+      const option = csnOptions(plan?.arrivals, materialId).find((c) => c.key === patch.csnKey);
+      if (option) setDispatchQty(day, option.qty); // bringing a CSN here: its quantity is this day's lot
+    }
+  }
+  // A chosen existing CSN leaves its own date (the try-on view only): its quantity comes off that date's arrival.
+  const csnMoves = useMemo(() => Object.entries(lotChoices).flatMap(([day, pick]) => {
+    if (pick?.source !== "CSN" || !pick.csnKey) return [];
+    const option = csnOptions(plan?.arrivals, materialId).find((c) => c.key === pick.csnKey);
+    return option?.eta_plant ? [{ from: option.eta_plant, to: day, qty: Number(option.qty) || 0 }] : [];
+  }), [lotChoices, plan, materialId]);
+  const csnExtraLots = useMemo(() => csnMoves.map((move) => ({ day: move.from, qty: -move.qty })), [csnMoves]);
   // Owner 2026-11-28: like the sheet, the Quantity to Dispatch cell IS the day's lot (engine lot or yours):
   // typing replaces it (0 / empty removes it) and the table recalculates from the saved plan's grid.
   const plannedByDay = useMemo(() => {
@@ -275,9 +293,13 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
   }, [plan]);
   const sheetGrid = useMemo(
     () => (Object.keys(typedLots).length
-      ? applySheetDeltas(plan?.grid ?? [], typedToDeltas(typedLots, plannedByDay))
+      ? applySheetDeltas(plan?.grid ?? [], (() => {
+        const deltas = typedToDeltas(typedLots, plannedByDay);
+        for (const move of csnMoves) deltas[move.from] = (deltas[move.from] ?? 0) - move.qty;
+        return deltas;
+      })())
       : (view?.grid ?? [])),
-    [view, plan, typedLots, plannedByDay],
+    [view, plan, typedLots, plannedByDay, csnMoves],
   );
 
 
@@ -778,10 +800,11 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
           <div className="grid gap-2">
             {plan.family.is_family ? (
               <MtsItemPlanLevelBlocks
-                plan={plan} typedLots={typedLots} plannedByDay={plannedByDay}
+                plan={plan} typedLots={typedLots} plannedByDay={plannedByDay} extraLots={csnExtraLots}
                 materialLabel={memberName.get(materialId) ?? null} unitLabel={uom}
               />
             ) : null}
+            <MtsItemPlanLotDetail plan={plan} materialId={materialId} typedLots={typedLots} choices={lotChoices} onChoose={chooseLotSource} unitLabel={uom} />
             <section className="grid content-start gap-1">
               <h3 className="text-sm font-semibold text-slate-800">Day by day {plan.family.is_family ? "(whole family)" : ""} — click a date for each member{preview ? <span className="ml-2 text-indigo-700">(PREVIEW)</span> : null}</h3>
               <ErpDenseGrid

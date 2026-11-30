@@ -10,10 +10,11 @@ const EPS = 0.0005;
  * @param {{ levelsDaily: {levels: any[], pool: any[]}|null|undefined, events: any[], typedLots: Record<string, number>,
  *           plannedByDay: Record<string, number>, materialLabel: string|null }} input
  */
-export function levelBlocks({ levelsDaily, events, typedLots, plannedByDay, materialLabel }) {
+export function levelBlocks({ levelsDaily, events, typedLots, plannedByDay, materialLabel, extraLots = [] }) {
   if (!levelsDaily?.levels?.length) return { blocks: [], pool: [], note: null, approximate: false };
   const lots = Object.entries(typedLots ?? {})
     .map(([day, typed]) => ({ day, qty: Number(typed) - Number(plannedByDay?.[day] ?? 0), material: materialLabel ?? undefined }))
+    .concat(extraLots.map((l) => ({ ...l, material: materialLabel ?? undefined })))
     .filter((l) => Math.abs(l.qty) > EPS);
   const sim = simulateLevels({
     levels: levelsDaily.levels.map((l) => ({ label: l.label, members: l.members, target_days: l.target_days ?? undefined, max_days: l.max_days ?? undefined, days: l.days })),

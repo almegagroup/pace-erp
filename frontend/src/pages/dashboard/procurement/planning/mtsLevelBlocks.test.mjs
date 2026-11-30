@@ -29,3 +29,8 @@ test("an item with no level data renders no blocks", () => {
   assert.deepEqual(levelBlocks({ levelsDaily: null, events: [], typedLots: {}, plannedByDay: {}, materialLabel: null }).blocks, []);
   assert.deepEqual(levelBlocks({ levelsDaily: { levels: [], pool: [] }, events: [], typedLots: {}, plannedByDay: {}, materialLabel: null }).blocks, []);
 });
+
+test("a CSN brought to another date: its quantity comes off its own date's pool and lands on the chosen one", () => {
+  const out = levelBlocks({ levelsDaily, events: [], typedLots: { "2026-12-03": 200 }, plannedByDay: {}, materialLabel: "A", extraLots: [{ day: "2026-12-02", qty: -200 }] });
+  assert.deepEqual(out.pool.map((p) => p.after), [500, 300, 500]);
+});
