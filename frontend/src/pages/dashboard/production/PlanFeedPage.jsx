@@ -31,7 +31,7 @@ import {
   getUnmappedStock, checkOrderedStroke, listStrokeOptions, listPackingOrders,
   listMtestSkus,
 } from "./prodApi.js";
-import { createCustomerAddress, listMaterials, updateCustomer, listCustomerAddresses } from "../om/omApi.js";
+import { createCustomerAddress, listMaterials, listCustomerAddresses } from "../om/omApi.js";
 import { getManualDocumentDateBounds, isManualDocumentDateWithinWindow, MANUAL_DOCUMENT_DATE_WINDOW_MESSAGE } from "../../../utils/manualDocumentDateWindow.js";
 
 const EMPTY_ARRAY = [];
@@ -394,7 +394,7 @@ export default function PlanFeedPage() {
   // when the chosen party genuinely is MTEST (found live 2026-09-26,
   // business owner: fields never appeared because isMtestCreate was wrongly
   // reused here from the filter-dropdown flag).
-  const isMtestCreateParty = normalizeFoCustomerType(selectedParty?.fo_customer_type) === "MTEST";
+  const isMtestCreateParty = isMtestCreate;
 
   // A party can have multiple addresses/sites. The address is a Ship-To
   // reference for the FO creator and the final Direct-dispatch Ship-To.
@@ -512,19 +512,19 @@ export default function PlanFeedPage() {
   const [partyTypeEdit, setPartyTypeEdit] = useState(false);
   const [partyTypeSaving, setPartyTypeSaving] = useState(false);
 
-  async function handleUpdatePartyType(partyId, newType) {
-    if (!partyId) return;
+  // Edit FO: the type belongs to THIS FO (stored on plan_feed), so changing it
+  // here must not touch the party -- other FOs of the same party stay as they are.
+  async function handleUpdateFoType(newType) {
+    if (!editData?.id || !newType) return;
     setPartyTypeSaving(true);
     try {
-      await updateCustomer({ id: partyId, fo_customer_type: newType || "" });
-      const normalizedType = normalizeFoCustomerType(newType);
-      setSelectedFormParty((customer) => customer?.id === partyId ? { ...customer, fo_customer_type: normalizedType } : customer);
-      setSelectedEditParty((customer) => customer?.id === partyId ? { ...customer, fo_customer_type: normalizedType } : customer);
-      await qc.invalidateQueries({ queryKey: ["plan-feed-customer-search"] });
+      await updatePlanFeed(editData.id, { fo_customer_type: newType });
+      await loadEditFo(editData.id);
+      qc.invalidateQueries({ queryKey: ["prod-plan-feed-summary"] });
       setPartyTypeEdit(false);
-      toast("Party's FO Type updated.");
+      toast("This FO's type updated.");
     } catch (err) {
-      toast(err.message || "Update failed.", "error");
+      toast(friendlyErr(err.code ?? err.message), "error");
     } finally {
       setPartyTypeSaving(false);
     }
@@ -533,6 +533,10 @@ export default function PlanFeedPage() {
   async function handleCreate(e) {
     e.preventDefault();
     if (!effectiveCompanyId) return;
+    if (!poTypeFilter) {
+      toast("Select the PO Type for this FO.", "error");
+      return;
+    }
     if (!form.fo_number.trim() || !form.party_id || !selectedAddressId || !form.sku.trim() || !form.description.trim()
       || !form.ordered_qty_kg || !form.pack_qty || !form.order_date || !form.scheduled_delivery_date) {
       toast("Complete every FO field except Ordered Stroke before saving.", "error");
@@ -550,6 +554,7 @@ export default function PlanFeedPage() {
     try {
       await createPlanFeed({
         company_id: effectiveCompanyId,
+        fo_customer_type: poTypeFilter,
         fo_number: form.fo_number,
         order_serial_number: form.order_serial_number || undefined,
         party_id: form.party_id || undefined,
@@ -1083,12 +1088,13 @@ export default function PlanFeedPage() {
               <input className="border border-slate-300 rounded px-2 py-1.5 text-sm font-mono" value={form.order_serial_number} onChange={e => setForm(f => ({ ...f, order_serial_number: e.target.value }))} placeholder="Optional" />
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-xs text-slate-600 font-medium">PO Type (for Party filter)</label>
+              <label className="text-xs text-slate-600 font-medium">PO Type <span className="text-rose-500">*</span></label>
               <ErpComboboxField
                 value={poTypeFilter}
                 onChange={setPoTypeFilter}
                 options={FO_CUSTOMER_TYPES}
-                placeholder="-- All parties --"
+                placeholder="-- Select PO Type --"
+                hideBlank
               />
             </div>
 
@@ -1097,7 +1103,6 @@ export default function PlanFeedPage() {
               <PlanFeedCustomerPicker
                 value={form.party_id}
                 companyId={effectiveCompanyId}
-                foCustomerType={poTypeFilter}
                 selectedCustomer={selectedParty}
                 onChange={(v, customer) => {
                   setSelectedAddressId("");
@@ -1109,24 +1114,6 @@ export default function PlanFeedPage() {
               <button type="button" onClick={() => setNewPartyOpen((v) => !v)} className="text-[11px] text-sky-600 underline self-start">
                 + New party
               </button>
-              {selectedParty && (
-                partyTypeEdit ? (
-                  <div className="flex items-center gap-2 mt-1">
-                    <ErpComboboxField
-                      value={selectedParty.fo_customer_type || ""}
-                      onChange={(v) => handleUpdatePartyType(selectedParty.id, v)}
-                      options={FO_CUSTOMER_TYPES}
-                      placeholder="-- Not an FO party --"
-                      disabled={partyTypeSaving}
-                    />
-                    <button type="button" onClick={() => setPartyTypeEdit(false)} className="text-[11px] text-slate-500 underline">Done</button>
-                  </div>
-                ) : (
-                  <button type="button" onClick={() => setPartyTypeEdit(true)} className="text-[11px] text-slate-500 underline self-start mt-1">
-                    This party's FO Type: <strong>{selectedParty.fo_customer_type || "not set"}</strong> — change here
-                  </button>
-                )
-              )}
             </div>
             <div className="flex flex-col gap-1">
               <label className="text-xs text-slate-600 font-medium">Party Address <span className="text-rose-500">*</span></label>
@@ -1464,17 +1451,17 @@ export default function PlanFeedPage() {
                       partyTypeEdit ? (
                         <div className="flex items-center gap-2 mt-1">
                           <ErpComboboxField
-                            value={editParty.fo_customer_type || ""}
-                            onChange={(v) => handleUpdatePartyType(editDraft.party_id, v)}
+                            value={normalizeFoCustomerType(editData?.party?.fo_customer_type)}
+                            onChange={handleUpdateFoType}
                             options={FO_CUSTOMER_TYPES}
-                            placeholder="-- Not an FO party --"
-                            disabled={partyTypeSaving}
+                            hideBlank
+                            disabled={partyTypeSaving || !canEditStandardPlanFeed}
                           />
                           <button type="button" onClick={() => setPartyTypeEdit(false)} className="text-[11px] text-slate-500 underline">Done</button>
                         </div>
                       ) : (
                         <button type="button" onClick={() => setPartyTypeEdit(true)} className="text-[11px] text-slate-500 underline self-start mt-1">
-                          This party's FO Type: <strong>{editParty.fo_customer_type || "not set"}</strong> — change here
+                          This FO's Type: <strong>{foCustomerTypeLabel(editData?.party?.fo_customer_type) || "not set"}</strong> — change here
                         </button>
                       )
                     )}

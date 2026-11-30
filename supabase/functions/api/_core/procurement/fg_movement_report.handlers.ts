@@ -10,6 +10,7 @@
 import type { ContextResolution } from "../../_pipeline/context.ts";
 import { assertCompanyScope } from "../../_shared/companyScope.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
+import { fetchAllRows } from "../../_shared/fetchAllRows.ts";
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { errorResponse, okResponse } from "../response.ts";
 
@@ -131,20 +132,40 @@ const OTHER_LABELS: Record<string, string> = {
   P343: "Blocked → Unrestricted", P344: "Unrestricted → Blocked",
 };
 
+// supabase-js returns a filter builder from rpc() (the project's DbClient type just doesn't model it), so a set-returning
+// function can be ordered and paged like a table. The order keys must be unique per row or pages could repeat / skip rows.
+type RpcPager = {
+  order: (column: string, options: { ascending: boolean }) => RpcPager;
+  range: (from: number, to: number) => PromiseLike<{ data: JsonRecord[] | null; error: unknown }>;
+};
+function pagedRpc(fn: string, args: JsonRecord, orderBy: string[]): Promise<JsonRecord[]> {
+  return fetchAllRows<JsonRecord>((from, to) => {
+    let query = serviceRoleClient.schema("erp_inventory").rpc(fn, args) as unknown as RpcPager;
+    for (const column of orderBy) query = query.order(column, { ascending: true });
+    return query.range(from, to);
+  });
+}
+
 async function build(ctx: Ctx, p: { companyIds: string[]; from: string; to: string; mothers: Set<string>; children: Set<string>; types: Set<string> }, withPlaces: boolean): Promise<Built> {
   void ctx;
-  const [{ data: summary, error: summaryError }, { data: otherData, error: otherError }] = await Promise.all([
-    serviceRoleClient.schema("erp_inventory").rpc("fg_movement_summary", { p_company_ids: p.companyIds, p_from: p.from, p_to: p.to }),
-    serviceRoleClient.schema("erp_inventory").rpc("fg_movement_other", { p_company_ids: p.companyIds, p_from: p.from, p_to: p.to }),
-  ]);
-  if (summaryError) throw new Error("FG_MOVEMENT_SUMMARY_FAILED");
-  if (otherError) throw new Error("FG_MOVEMENT_OTHER_FAILED");
-  const summaryRows = (summary ?? []) as JsonRecord[];
+  // PostgREST returns at most 1000 rows per request, silently. Each report RPC is paged with .range() over a unique sort key so
+  // nothing is dropped once a company has more than 1000 rows (found live 2026-11-30: 2007 dispatch postings in one month).
+  const rpcArgs = { p_company_ids: p.companyIds, p_from: p.from, p_to: p.to };
+  let summaryRows: JsonRecord[];
+  let otherData: JsonRecord[];
+  try {
+    [summaryRows, otherData] = await Promise.all([
+      pagedRpc("fg_movement_summary", rpcArgs, ["company_id", "material_id"]),
+      pagedRpc("fg_movement_other", rpcArgs, ["company_id", "material_id", "cat"]),
+    ]);
+  } catch {
+    throw new Error("FG_MOVEMENT_SUMMARY_FAILED");
+  }
   if (summaryRows.length === 0) return { rows: [], placeRows: [], otherCategories: [] };
 
   const otherByKey = new Map<string, Record<string, number>>();
   const otherCats = new Set<string>();
-  for (const row of (otherData ?? []) as JsonRecord[]) {
+  for (const row of otherData) {
     const key = `${text(row.company_id)}|${text(row.material_id)}`;
     const bucket = otherByKey.get(key) ?? {};
     bucket[text(row.cat)] = num(row.qty);
@@ -242,10 +263,12 @@ async function build(ctx: Ctx, p: { companyIds: string[]; from: string; to: stri
   }
 
   // Dispatch by SO dispatch type (and place) -- one query set shared by Page 2 and Page 3.
-  const { data: postings, error: postingError } = await serviceRoleClient.schema("erp_inventory")
-    .rpc("fg_dispatch_postings", { p_company_ids: p.companyIds, p_from: p.from, p_to: p.to });
-  if (postingError) throw new Error("FG_MOVEMENT_DISPATCH_FAILED");
-  const postingRows = (postings ?? []) as JsonRecord[];
+  let postingRows: JsonRecord[];
+  try {
+    postingRows = await pagedRpc("fg_dispatch_postings", rpcArgs, ["ledger_seq"]);
+  } catch {
+    throw new Error("FG_MOVEMENT_DISPATCH_FAILED");
+  }
   const invoiceIds = [...new Set(postingRows.map((row) => text(row.invoice_id)).filter(Boolean))];
   const invoices = await fetchInChunks<JsonRecord>(invoiceIds, (chunk) => serviceRoleClient.schema("erp_procurement").from("sales_invoice")
     .select("id, so_id, sto_id, dc_id").in("id", chunk), 50);

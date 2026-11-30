@@ -38,9 +38,21 @@ type JsonRecord = Record<string, unknown>;
 
 const QTY_TOL = 0.0005;
 
-function isMtestParty(party: JsonRecord | undefined): boolean {
-  const type = toUpperTrimmedString(party?.fo_customer_type);
-  return type === "MTEST" || type === "ZTEST";
+const FO_CUSTOMER_TYPES = new Set(["MTO_HPS", "MTS", "MTEST"]);
+
+function normalizeFoType(value: unknown): string | null {
+  const raw = toUpperTrimmedString(value);
+  const type = raw === "ZTEST" ? "MTEST" : raw;
+  return FO_CUSTOMER_TYPES.has(type) ? type : null;
+}
+
+// An FO's own PO Type lives on plan_feed: chosen per order at Create and
+// editable on the FO itself (Edit FO). It is independent of the party -- one
+// party can have FOs of different types, and editing a party's type can never
+// silently re-type past FOs (found live 2026-11-30). FOs older than the column
+// fall back to the party's type.
+function resolveFoType(fo: JsonRecord | undefined, party: JsonRecord | undefined): string | null {
+  return normalizeFoType(fo?.fo_customer_type) ?? normalizeFoType(party?.fo_customer_type);
 }
 
 async function assertMtestPlanFeed(
@@ -50,7 +62,7 @@ async function assertMtestPlanFeed(
 ): Promise<Response | null> {
   const partyId = toTrimmedString(fo.party_id);
   const party = partyId ? (await getCustomerMapByIds([partyId])).get(partyId) : undefined;
-  if (!isMtestParty(party)) {
+  if (resolveFoType(fo, party) !== "MTEST") {
     return foErr(req, ctx, "PROD_PLAN_FEED_MTEST_ONLY", 403, "QA can edit or map Packing POs only for MTEST FOs.");
   }
   const companyId = toTrimmedString(fo.company_id);
@@ -452,7 +464,11 @@ export async function getPlanFeedHandler(req: Request, ctx: ProdHandlerContext):
       data: {
         ...row,
         material: materialMap.get(String(row.material_id ?? "")) ?? null,
-        party: customerMap.get(String(row.party_id ?? "")) ?? null,
+        // The party's type is overridden by the FO's own stored type so the
+        // Edit FO tab (isMtestEdit, QA gating) follows the FO, not the party.
+        party: customerMap.get(String(row.party_id ?? ""))
+          ? { ...customerMap.get(String(row.party_id ?? "")), fo_customer_type: resolveFoType(row, customerMap.get(String(row.party_id ?? ""))) }
+          : null,
         items: itemResult.data ?? [],
         allocations,
         actual_stroke_numbers: actualStrokeNumbers,
@@ -491,7 +507,7 @@ async function addPlanFeedItem(req: Request, ctx: ProdHandlerContext, mtestOnly:
     const planFeedId = getIdFromPath(req);
     const body = await parseBody(req);
     const { data: fo, error: foError } = await serviceRoleClient.schema("erp_production").from("plan_feed")
-      .select("id, company_id, party_id, status").eq("id", planFeedId).maybeSingle();
+      .select("id, company_id, party_id, fo_customer_type, status").eq("id", planFeedId).maybeSingle();
     if (foError || !fo) return foErr(req, ctx, "PROD_PLAN_FEED_NOT_FOUND", 404, "FO not found");
     const accessError = await assertPlanFeedItemAccess(req, ctx, fo as JsonRecord, mtestOnly);
     if (accessError) return accessError;
@@ -519,7 +535,7 @@ async function mutatePlanFeedItem(req: Request, ctx: ProdHandlerContext, remove:
     const parts = new URL(req.url).pathname.split("/").filter(Boolean);
     const planFeedId = parts[3] ?? "";
     const itemId = parts[5] ?? "";
-    const { data: fo } = await serviceRoleClient.schema("erp_production").from("plan_feed").select("company_id, party_id, status").eq("id", planFeedId).maybeSingle();
+    const { data: fo } = await serviceRoleClient.schema("erp_production").from("plan_feed").select("company_id, party_id, fo_customer_type, status").eq("id", planFeedId).maybeSingle();
     if (!fo) return foErr(req, ctx, "PROD_PLAN_FEED_NOT_FOUND", 404, "FO not found");
     const accessError = await assertPlanFeedItemAccess(req, ctx, fo as JsonRecord, mtestOnly);
     if (accessError) return accessError;
@@ -623,10 +639,18 @@ export async function createPlanFeedHandler(req: Request, ctx: ProdHandlerContex
       return foErr(req, ctx, "PROD_PLAN_FEED_ADDRESS_PARTY_MISMATCH", 422, "Selected address must be an active address of the selected party.");
     }
 
+    // The FO's own PO Type, chosen by the user for THIS order (one party can have
+    // FOs of different types). Falls back to the party's type only if not sent.
+    const createParty = (await getCustomerMapByIds([partyId])).get(partyId);
+    const explicitCreateType = normalizeFoType(body.fo_customer_type);
+    if (body.fo_customer_type !== undefined && body.fo_customer_type !== "" && !explicitCreateType) {
+      return foErr(req, ctx, "PROD_PLAN_FEED_TYPE_INVALID", 422, "PO Type must be MTO/HPS, MTS or MTEST.");
+    }
     const { data, error } = await serviceRoleClient
       .schema("erp_production").from("plan_feed")
       .insert({
         company_id: companyId,
+        fo_customer_type: explicitCreateType ?? normalizeFoType(createParty?.fo_customer_type),
         fo_number: foNumber,
         original_fo_number: foNumber,
         order_serial_number: orderSerialNumber,
@@ -695,7 +719,7 @@ async function updatePlanFeed(req: Request, ctx: ProdHandlerContext, mtestOnly: 
 
     const { data: existing, error: fetchErr } = await serviceRoleClient
       .schema("erp_production").from("plan_feed")
-      .select("id, status, company_id, fo_number, party_id, customer_address_id, sku, material_id, description, ordered_qty_kg, pack_qty, order_date, scheduled_delivery_date").eq("id", id).maybeSingle();
+      .select("id, status, company_id, fo_number, fo_customer_type, party_id, customer_address_id, sku, material_id, description, ordered_qty_kg, pack_qty, order_date, scheduled_delivery_date").eq("id", id).maybeSingle();
 
     if (fetchErr) throw new Error("PROD_PLAN_FEED_FETCH_FAILED");
     if (!existing) return foErr(req, ctx, "PROD_PLAN_FEED_NOT_FOUND", 404, "FO not found");
@@ -766,12 +790,6 @@ async function updatePlanFeed(req: Request, ctx: ProdHandlerContext, mtestOnly: 
     // desync from party_id, regardless of what any future caller sends.
     if (body.party_id !== undefined) {
       const newPartyId = toTrimmedString(body.party_id) || null;
-      if (mtestOnly) {
-        const newParty = newPartyId ? (await getCustomerMapByIds([newPartyId])).get(newPartyId) : undefined;
-        if (!isMtestParty(newParty)) {
-          return foErr(req, ctx, "PROD_PLAN_FEED_MTEST_ONLY", 422, "An MTEST FO must remain assigned to an MTEST party.");
-        }
-      }
       updates.party_id = newPartyId;
       // An address belongs to exactly one party. Do not carry an old party's
       // destination forward when the FO party changes.
@@ -781,6 +799,18 @@ async function updatePlanFeed(req: Request, ctx: ProdHandlerContext, mtestOnly: 
         const resolvedName = toTrimmedString(customerMap.get(newPartyId)?.customer_name);
         if (resolvedName) updates.party_name = resolvedName;
       }
+    }
+    // Explicit PO Type change on the FO itself (Production/ACL-MASTER path only --
+    // QA's MTEST-only path may not re-type an FO).
+    if (body.fo_customer_type !== undefined) {
+      if (mtestOnly) {
+        return foErr(req, ctx, "PROD_PLAN_FEED_TYPE_CHANGE_NOT_ALLOWED", 403, "QA cannot change an FO's PO Type.");
+      }
+      const explicitType = normalizeFoType(body.fo_customer_type);
+      if (!explicitType) {
+        return foErr(req, ctx, "PROD_PLAN_FEED_TYPE_INVALID", 422, "PO Type must be MTO/HPS, MTS or MTEST.");
+      }
+      updates.fo_customer_type = explicitType;
     }
     if (body.party_name !== undefined && updates.party_name === undefined) {
       updates.party_name = toTrimmedString(body.party_name);
@@ -1094,7 +1124,7 @@ async function upsertFoAllocation(req: Request, ctx: ProdHandlerContext, mtestOn
 
     const { data: fo, error: foErrRes } = await serviceRoleClient
       .schema("erp_production").from("plan_feed")
-      .select("id, status, material_id, company_id, party_id").eq("id", planFeedId).maybeSingle();
+      .select("id, status, material_id, company_id, party_id, fo_customer_type").eq("id", planFeedId).maybeSingle();
     if (foErrRes || !fo) return foErr(req, ctx, "PROD_PLAN_FEED_NOT_FOUND", 404, "FO not found");
     try {
       await assertCompanyScope(ctx, (fo as JsonRecord).company_id as string);
@@ -1557,7 +1587,7 @@ export async function planFeedSummaryHandler(req: Request, ctx: ProdHandlerConte
     let foQuery = serviceRoleClient
       .schema("erp_production").from("plan_feed")
       .select(`
-        id, company_id, fo_number, original_fo_number, order_serial_number, party_id, party_name, customer_address_id, sku, description, material_id,
+        id, company_id, fo_number, fo_customer_type, original_fo_number, order_serial_number, party_id, party_name, customer_address_id, sku, description, material_id,
         ordered_qty_kg, pack_qty, order_date, scheduled_delivery_date, status,
         ordered_stroke_number, order_confirmation_date, formula_confirmation_date, dispatch_lr_entries,
         priority_date, priority_number, site_contact_person, site_contact_number
@@ -1861,7 +1891,9 @@ export async function planFeedSummaryHandler(req: Request, ctx: ProdHandlerConte
       const prodshadeId = materialId
         ? prodshadeMap.get(materialId)
         : skuProdshadeMap.get(String(fo.sku ?? ""));
-      const foPoType = fo.party_id ? (foTypeByPartyId.get(toTrimmedString(fo.party_id)) ?? null) : null;
+      // The FO's own stored type wins; the party's current type is only a fallback for rows predating the column.
+      const foPoType = normalizeFoType(fo.fo_customer_type)
+        ?? (fo.party_id ? (foTypeByPartyId.get(toTrimmedString(fo.party_id)) ?? null) : null);
       // customer_master.fo_customer_type is never plain "MTO" or "HPS" on its
       // own -- real values are "MTO_HPS" (§132), "MTS", or "ZTEST" (already
       // normalized to "MTEST" above). stroke_po_type_applicability.target_po_type
@@ -1902,7 +1934,7 @@ export async function planFeedSummaryHandler(req: Request, ctx: ProdHandlerConte
           .map((part) => toTrimmedString(part)).filter(Boolean).join(", ") || null,
         company_code: toTrimmedString(company?.company_code) || null,
         company_name: toTrimmedString(company?.company_name) || null,
-        fo_customer_type: fo.party_id ? (foTypeByPartyId.get(toTrimmedString(fo.party_id)) ?? null) : null,
+        fo_customer_type: foPoType,
         sku: fo.sku,
         description: fo.description,
         ordered_qty_kg: orderedKg,
@@ -1992,7 +2024,7 @@ export async function planFeedPrioritizeListHandler(req: Request, ctx: ProdHandl
     const { data: fos, error: foFetchErr } = await serviceRoleClient
       .schema("erp_production").from("plan_feed")
       .select(`
-        id, company_id, fo_number, order_serial_number, party_id, party_name, customer_address_id, sku, description,
+        id, company_id, fo_number, fo_customer_type, order_serial_number, party_id, party_name, customer_address_id, sku, description,
         ordered_qty_kg, pack_qty, scheduled_delivery_date, status, priority_date, priority_number
       `)
       .eq("company_id", companyId)
@@ -2043,7 +2075,7 @@ export async function planFeedPrioritizeListHandler(req: Request, ctx: ProdHandl
     const rows = (fos as JsonRecord[])
       .map((fo) => {
         const party = customerMap.get(toTrimmedString(fo.party_id));
-        const poType = toUpperTrimmedString(party?.fo_customer_type);
+        const poType = resolveFoType(fo, party) ?? "";
         const address = addressMap.get(toTrimmedString(fo.customer_address_id));
         const foAllocs = allocByFo[String(fo.id)] ?? [];
         const orderedKg = Number(fo.ordered_qty_kg) || 0;
@@ -2339,7 +2371,7 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
     // production/dispatch for them actually happened.
     const { data: foRows, error: foErrQuery } = await serviceRoleClient
       .schema("erp_production").from("plan_feed")
-      .select("id, party_id, material_id, ordered_qty_kg")
+      .select("id, party_id, fo_customer_type, material_id, ordered_qty_kg")
       .eq("company_id", companyId)
       .neq("status", "CANCELLED")
       .gte("order_date", dateFrom)
@@ -2426,8 +2458,9 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
     const actualDispatchFoIds = [...new Set(((invRows ?? []) as JsonRecord[]).map((r) => toTrimmedString(r.fo_id)).filter(Boolean))];
     const actualDispatchFoRows = actualDispatchFoIds.length > 0 ? await fetchInChunks<JsonRecord>(actualDispatchFoIds, (chunk) => serviceRoleClient
       .schema("erp_production").from("plan_feed")
-      .select("id, party_id").in("id", chunk)) : [];
+      .select("id, party_id, fo_customer_type").in("id", chunk)) : [];
     const partyIdByFoId = new Map(actualDispatchFoRows.map((r) => [String(r.id), toTrimmedString(r.party_id)]));
+    const dispatchFoById = new Map(actualDispatchFoRows.map((r) => [String(r.id), r]));
 
     // ---- Resolve customer types + prodshade categories (shared by every metric) ----
     const allPartyIds = [...new Set([
@@ -2449,7 +2482,7 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
       const foId = String(fo.id);
       const party = customerMap.get(toTrimmedString(fo.party_id));
       const category = categoryByFgMaterialId.get(toTrimmedString(fo.material_id)) ?? null;
-      const poType = resolveReportPoType(toTrimmedString(party?.fo_customer_type), category);
+      const poType = resolveReportPoType(resolveFoType(fo, party) ?? "", category);
       if (!poType || !category) continue;
       bump(poType, category, "order_qty", Number(fo.ordered_qty_kg) || 0);
       bump(poType, category, "production_qty_vs_order", allocatedQtyByFoId.get(foId) ?? 0);
@@ -2471,7 +2504,7 @@ export async function planFeedCategoryReportHandler(req: Request, ctx: ProdHandl
       const partyId = foId ? partyIdByFoId.get(foId) : undefined;
       const party = partyId ? customerMap.get(partyId) : undefined;
       const category = categoryByFgMaterialId.get(toTrimmedString(line.material_id)) ?? null;
-      const poType = resolveReportPoType(toTrimmedString(party?.fo_customer_type), category);
+      const poType = resolveReportPoType(resolveFoType(foId ? dispatchFoById.get(foId) : undefined, party) ?? "", category);
       if (!poType || !category) continue;
       bump(poType, category, "actual_dispatch_qty", Number(line.quantity) || 0);
     }
