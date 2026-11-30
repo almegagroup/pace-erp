@@ -25,6 +25,12 @@ engine's own calculation is never changed.
    plan's grid only (`rows: plan?.grid`) so edits are lost. The file says in a header line that it includes unsaved changes, and
    which numbers are the instant approximation.
 
+8. **A Lots table (owner 2026-11-30)** under the day blocks: one row per Quantity to Dispatch — the engine's lots, the user's typed
+   lots (saved or not) and the CSNs the user brought forward. Columns: source (Engine / You / CSN), material, vendor, PO / CSN number,
+   Import ETD, ETA to Port, ETA to Plant, Qty, Pro-rata on that day, Max / Min Days on that day, then for every level (Exclusive,
+   each Group) what it held just before and just after the lot landed, and what the Pool held before and after. It uses the same
+   copy-with-headers button and Excel download as the other tables, and it follows the screen like the day table (goal 7).
+
 ## Non-goals / anti-goals
 - No change to `mts_family_planner.logic.ts` or any engine / core calculation. No change to saved plans, stock or CSN data.
 - CSN is never edited here; it is changed in CSN Tracker and re-read.
@@ -93,6 +99,9 @@ Data already exists in the Item Plan response (`vendor_choices`: lead time, book
 3. The hold-back rule (narrow level keeps its next refill) and refill methods are not copied; they are the main expected source
    of drift and are covered by the label + button.
 4. The yellow banner and the "Max Days" naming fix are separate, done after this.
+5. Lots table: stock in the Pool is not tied to one lot, so "how much of this lot went to which level" is not a fact the rules
+   give. The table therefore shows each level's and the Pool's holding before → after the landing day (a plain, checkable
+   number) instead of inventing a per-lot split. Say so if you want a different definition.
 
 ## Left to the builder
 Exact column order inside a block, how the blocks are arranged on narrow screens, how the parity test seeds its random cases.
