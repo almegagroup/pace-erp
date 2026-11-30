@@ -530,6 +530,24 @@ export default function PlanFeedPage() {
     }
   }
 
+  // Edit FO: the type belongs to THIS FO (stored on plan_feed), so changing it
+  // here must not touch the party -- other FOs of the same party stay as they are.
+  async function handleUpdateFoType(newType) {
+    if (!editData?.id || !newType) return;
+    setPartyTypeSaving(true);
+    try {
+      await updatePlanFeed(editData.id, { fo_customer_type: newType });
+      await loadEditFo(editData.id);
+      qc.invalidateQueries({ queryKey: ["prod-plan-feed-summary"] });
+      setPartyTypeEdit(false);
+      toast("This FO's type updated.");
+    } catch (err) {
+      toast(friendlyErr(err.code ?? err.message), "error");
+    } finally {
+      setPartyTypeSaving(false);
+    }
+  }
+
   async function handleCreate(e) {
     e.preventDefault();
     if (!effectiveCompanyId) return;
@@ -1464,17 +1482,17 @@ export default function PlanFeedPage() {
                       partyTypeEdit ? (
                         <div className="flex items-center gap-2 mt-1">
                           <ErpComboboxField
-                            value={editParty.fo_customer_type || ""}
-                            onChange={(v) => handleUpdatePartyType(editDraft.party_id, v)}
+                            value={normalizeFoCustomerType(editData?.party?.fo_customer_type)}
+                            onChange={handleUpdateFoType}
                             options={FO_CUSTOMER_TYPES}
-                            placeholder="-- Not an FO party --"
-                            disabled={partyTypeSaving}
+                            hideBlank
+                            disabled={partyTypeSaving || !canEditStandardPlanFeed}
                           />
                           <button type="button" onClick={() => setPartyTypeEdit(false)} className="text-[11px] text-slate-500 underline">Done</button>
                         </div>
                       ) : (
                         <button type="button" onClick={() => setPartyTypeEdit(true)} className="text-[11px] text-slate-500 underline self-start mt-1">
-                          This party's FO Type: <strong>{editParty.fo_customer_type || "not set"}</strong> — change here
+                          This FO's Type: <strong>{foCustomerTypeLabel(editData?.party?.fo_customer_type) || "not set"}</strong> — change here
                         </button>
                       )
                     )}
