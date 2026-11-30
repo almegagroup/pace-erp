@@ -56,6 +56,25 @@ engine's own calculation is never changed.
 - UI: the day table becomes blocks; Quantity to Dispatch is typed per day; empty/0 removes a lot; the existing sheet-style
   Max/Min Days stay, each computed per block.
 
+## Lot detail block under a typed Quantity to Dispatch (owner 2026-11-30)
+Typing a quantity on a date opens a small block under that row. The date is the ETA to plant, so the block says how it would
+really come:
+1. **Material** (family: member picker). Default = the member the engine would use.
+2. **Source, one of:**
+   - **New order — pick a vendor.** Each vendor shows lead time (dispatch → plant), earliest plant date if ordered today, MOQ /
+     multiple, cost; "too early" if the vendor cannot reach that date, "below MOQ" warning; the real lot after MOQ / multiple.
+   - **An existing not-yet-shipped CSN / PO** (status ORDERED, not TRN). Listed with PO number, CSN number, vendor, qty, current
+     ETA. Choosing one means "bring this CSN to this date": no new lot is added, the CSN's plant date moves in the try-on view.
+     CSNs already in transit (TRN) are listed greyed and cannot be chosen.
+3. **Dates worked back from the plant date**, shown at once: Import ETD = plant date − vendor dispatch→plant days; Port ETA = plant
+   date − port→plant days (median of received import CSNs); PO-by = ETD − booking days. A chosen CSN shows its own recorded
+   ETD / port dates next to the worked-back ones. Where history or a lead time is missing the cell says "no history" / "no lead
+   time"; nothing is guessed.
+4. Nothing here edits a CSN. The user changes the CSN date in CSN Tracker later; this screen re-reads it. The block only shows the
+   effect of "if this CSN came on this date" on every level and the pool.
+Data already exists in the Item Plan response (`vendor_choices`: lead time, booking days, MOQ, multiple, cost, port→plant days;
+`arrivals` with status / reference / vendor / reschedule key); no engine change.
+
 ## Verification
 - Parity test (Deno test): for a set of real-shaped and randomised families, compare `mtsLevelSim` output with `planFamily`
   `level_days` (pool, reserve, cover per level per day) with no edits, then with one added and one removed lot. Report the
