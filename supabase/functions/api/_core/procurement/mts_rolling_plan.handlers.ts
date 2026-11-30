@@ -602,7 +602,8 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
         // Owner 2026-10-28: what an engine lot is connected at — the cover that triggered it (the group's free stock for a group need) and the item's own Min it was compared with.
         const buy = p.source === "ENGINE" ? advisory.find((b) => memberSet.has(b.material_id) && nameOf(b.material_id) === p.material && b.lots.some((l) => l.plant_eta === p.date)) : undefined;
         return {
-          ...p, max_days: p.date ? gridByDay.get(p.date)?.max_days ?? null : null, min_days: p.date ? gridByDay.get(p.date)?.min_days ?? null : null,
+          ...p, prorata: p.date ? inUnit(fu, gridByDay.get(p.date)?.use ?? 0) || null : null,
+          max_days: p.date ? gridByDay.get(p.date)?.max_days ?? null : null, min_days: p.date ? gridByDay.get(p.date)?.min_days ?? null : null,
           max_days_est: p.date ? gridByDay.get(p.date)?.max_days_est ?? null : null, min_days_est: p.date ? gridByDay.get(p.date)?.min_days_est ?? null : null,
           trigger_cover_days: buy?.trigger_cover_days ?? null, trigger_min_days: buy?.trigger_min_days ?? null, trigger_kind: buy?.need_kind ?? null, min_gap: buy?.min_gap ?? null,
           min_dip: buy?.min_dip ? { ...buy.min_dip, level_label: buy.min_dip.level_kind === "GROUP" ? groupLabel.get(buy.min_dip.level_label_id) ?? "group" : nameOf(buy.min_dip.level_label_id) } : null,
@@ -630,9 +631,16 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
       const refillWhy = !refillChoice ? null
         : refillChoice.scores.length === 0 ? "no item of this family sits in two levels, so all methods give the same plan"
         : `chosen by the system: ${refillChoice.scores.map((x) => `${refillLabel[x.method]} → ${x.days_below_min} level-days below Min, buys ${Math.round(x.buy_qty).toLocaleString("en-US")}`).join(" · ")}`;
+      // Owner 2026-11-30: the Prediction / projection table also shows the day's pro-rata (daily use) on the lot's date.
+      const sectionsShown = sections ? {
+        ...sections,
+        projection_total: (sections.projection_total ?? []).map((p: { engine_eta?: string | null }) => ({
+          ...p, prorata: p.engine_eta ? inUnit(fu, gridByDay.get(String(p.engine_eta).slice(0, 10))?.use ?? 0) || null : null,
+        })),
+      } : null;
       blocks.push({
         kind, together_note: togetherNote,
-        refill_method: refillChoice ? refillLabel[refillChoice.method] : null, refill_method_why: refillWhy, ...(family.is_family ? (sections ?? {}) : sections ? { level_sections: sections.level_sections, projection_total: sections.projection_total } : {}),
+        refill_method: refillChoice ? refillLabel[refillChoice.method] : null, refill_method_why: refillWhy, ...(family.is_family ? (sectionsShown ?? {}) : sectionsShown ? { level_sections: sectionsShown.level_sections, projection_total: sectionsShown.projection_total } : {}),
         waterfall: buildWaterfallView({
           projection, asOf: calendar.asOf, memberSet, groupSet,
           groupLabel: (g) => groupLabel.get(g) ?? "—",

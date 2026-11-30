@@ -301,7 +301,7 @@ test("family tabs: the stock / CSN table has two level columns (Tracker | Sugges
     { label: "RDP — RDP", kind: "GROUP", members: ["VAE A", "VAE B"], target_days: 25, max_days: 45, critical_days: 12, today_cover: 24, rows: [
       { kind: "Stock today", lot_qty: 2000, prorata_b: 200, min_a: 24, excess: 5 },
       { kind: "Existing order", existing_eta: "2026-11-06", engine_eta: "2026-11-06", min_a_before: 26, max_a: 43, min_b_before: 28, max_b: 45, excess_a: 100, excess: 0 }] }];
-  const projection_total = [{ po_by: "2026-10-12", material: "VAE A", supplier: "CELANESE", qty: 24000, etd: "2026-12-01", port: "2026-12-15", recorded_eta: "2027-01-05", engine_eta: "2026-12-27", alternatives: "LOCAL · VAE A · Local vendor: Plant 2026-12-30", parts: [] },
+  const projection_total = [{ po_by: "2026-10-12", material: "VAE A", supplier: "CELANESE", qty: 24000, etd: "2026-12-01", port: "2026-12-15", recorded_eta: "2027-01-05", engine_eta: "2026-12-27", prorata: 1784.2, alternatives: "LOCAL · VAE A · Local vendor: Plant 2026-12-30", parts: [] },
     { po_by: "2026-11-01", material: "VAE A", supplier: "CELANESE", qty: 1, etd: null, port: null, recorded_eta: "2027-02-01", engine_eta: null, alternatives: "", parts: [] }];
   const wb = buildRollingPlanWorkbook({ companies: [{ ...base, blocks: [{ ...base.blocks[0], rows, level_sections: sections, projection_total, level_today: [], excess_after: [] }] }], asOf: "2026-10-21" });
   const cells = [];
@@ -315,6 +315,8 @@ test("family tabs: the stock / CSN table has two level columns (Tracker | Sugges
   assert.ok(cells.includes("Level Min → Max (Suggested date)") && cells.includes("Excess by level (Suggested)"), "its Max / Min columns carry each level's Min → Max, never blank");
   assert.ok(cells.includes("2026-12-27") && !cells.includes("2027-02-01"), "only the lot that exists on the Suggested dates, at its Suggested date");
   assert.ok(cells.some((c) => c.includes("Exclusive — VAE A: 19 → 40 d to plan end + 1,500 KG spare")), "beyond the plan: days to plan end and the spare");
+  assert.ok(cells.includes("Pro-rata (that date)"), "the Prediction table has a Pro-rata column next to the quantity");
+  assert.ok(cells.includes("1784.2"), "and the lot's pro-rata value on its date");
   assert.ok(cells.includes("Family worst Min (Suggested date)") && cells.includes("19 d (Exclusive — VAE A)"), "the lowest level Min is one plain number");
   assert.ok(cells.some((c) => c.includes("LOCAL · VAE A")), "other route");
   assert.ok(!cells.some((c) => c.startsWith("Projection — the next new orders")), "no second projection table");

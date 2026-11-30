@@ -170,7 +170,7 @@ const minDipText = (d) => {
 /** Owner 2026-10-30: the same need through the other route (import <-> local): ETD / Port / Plant, only what can still connect from today. */
 const alternativesText = (list) => (Array.isArray(list) ? list : [])
   .map((a) => `${a.route === "IMPORT" ? "IMPORT" : "LOCAL"} · ${a.material} · ${a.vendor}: ETD ${a.etd}${a.port ? ` · Port ${a.port}` : ""} · Plant ${a.plant}${a.moq ? ` · MOQ ${new Intl.NumberFormat("en-IN").format(a.moq)}` : ""}`).join("\n");
-const PRED_HEAD = ["", "Import ETD / Dispatch date", "LCL-ETD / Port ETA", "Date", "Quantity to Dispatch", "Family Max Days", "Family Min Days", "Material", "Supplier", "PO by", "UoM", "Cover that triggered the order (d)", "Item's own Min it was compared with (d)", "Triggered by", "Min / Critical status", "", "", "", "Other route (import ↔ local): only options that can still connect if ordered from today"];
+const PRED_HEAD = ["", "Import ETD / Dispatch date", "LCL-ETD / Port ETA", "Date", "Quantity to Dispatch", "Pro-rata (that date)", "Family Max Days", "Family Min Days", "Material", "Supplier", "PO by", "UoM", "Cover that triggered the order (d)", "Item's own Min it was compared with (d)", "Triggered by", "Min / Critical status", "", "", "", "Other route (import ↔ local): only options that can still connect if ordered from today"];
 
 /**
  * Days of cover. When the stock outlasts the PO21 plan the engine sends no day count but an estimate at the plan's average daily use:
@@ -359,7 +359,7 @@ function writeBlocks(sheet, companies, kind, { filter = () => true, sections = f
       cap.getCell(1).font = { bold: true, italic: true };
       const head = [...PRED_HEAD];
       if (suggestedLots) head.push("Family worst Min (Suggested date)");
-      if (suggestedLots) { head[5] = "Level Min → Max (Suggested date)"; head[6] = "Excess by level (Suggested)"; }
+      if (suggestedLots) { head[6] = "Level Min → Max (Suggested date)"; head[7] = "Excess by level (Suggested)"; }
       styleHeader(sheet.addRow(head));
       const shown = suggestedLots ?? b.prediction;
       for (const x of shown) {
@@ -375,15 +375,15 @@ function writeBlocks(sheet, companies, kind, { filter = () => true, sections = f
               if (r.min_b_before !== null && r.min_b_before !== undefined && (worst === null || Number(r.min_b_before) < worst.value)) worst = { value: Number(r.min_b_before), label: sct.label };
             }
           }
-          cells = ["Suggested", day(x.etd), day(x.port), day(x.engine_eta), num(x.qty), [...new Set(minMax)].join("\n") || "—", [...new Set(excess)].join("\n") || "—", x.material, x.supplier ?? "", day(x.po_by),
+          cells = ["Suggested", day(x.etd), day(x.port), day(x.engine_eta), num(x.qty), num(x.prorata), [...new Set(minMax)].join("\n") || "—", [...new Set(excess)].join("\n") || "—", x.material, x.supplier ?? "", day(x.po_by),
             same?.uom ?? b.uom ?? "", same ? days(same.trigger_cover_days) : "", same ? days(same.trigger_min_days) : "", same ? triggeredBy(same) : "", same ? [minGapText(same.min_gap), minDipText(same.min_dip)].filter(Boolean).join("\n") : "", "", "", "", x.alternatives || "—", worst ? `${Math.floor(worst.value + 1e-9)} d (${worst.label})` : "—"];
         } else {
-          cells = [x.source === "YOU" ? "Planner" : "Suggested", day(x.import_etd), day(x.port_eta), day(x.date), num(x.qty), coverCell(x.max_days, x.max_days_est, 0, b.plan_end), coverCell(x.min_days, x.min_days_est, 0, b.plan_end), x.material, x.supplier ?? "", day(x.po_by),
+          cells = [x.source === "YOU" ? "Planner" : "Suggested", day(x.import_etd), day(x.port_eta), day(x.date), num(x.qty), num(x.prorata), coverCell(x.max_days, x.max_days_est, 0, b.plan_end), coverCell(x.min_days, x.min_days_est, 0, b.plan_end), x.material, x.supplier ?? "", day(x.po_by),
             x.uom ?? "", days(x.trigger_cover_days), days(x.trigger_min_days), triggeredBy(x), [minGapText(x.min_gap), minDipText(x.min_dip)].filter(Boolean).join("\n"), "", "", "", alternativesText(x.alternatives)];
         }
         const row = sheet.addRow(cells);
-        row.eachCell((cell, i) => { cell.border = BORDER; if (i === 5 || (!suggestedLots && (i === 6 || i === 7))) cell.numFmt = NUM; });
-        for (const c of suggestedLots ? [6, 7, 14, 15, 19, 20] : [14, 15, 19]) row.getCell(c).alignment = { wrapText: true, vertical: "top" };
+        row.eachCell((cell, i) => { cell.border = BORDER; if (i === 5 || i === 6 || (!suggestedLots && (i === 7 || i === 8))) cell.numFmt = NUM; });
+        for (const c of suggestedLots ? [7, 8, 15, 16, 20, 21] : [15, 16, 20]) row.getCell(c).alignment = { wrapText: true, vertical: "top" };
       }
     }
     sheet.addRow([]);
