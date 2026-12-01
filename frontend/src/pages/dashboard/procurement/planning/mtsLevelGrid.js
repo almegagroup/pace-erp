@@ -12,7 +12,7 @@ export function levelGridRows({ sheetGrid, model, statusLabel = (status) => stat
   return (sheetGrid ?? []).map((g) => {
     const levels = (model?.blocks ?? []).map((block) => {
       const r = block.rows.find((x) => x.day === g.day);
-      return r ? { label: block.label, opening: r.opening, lot: r.lot, use: r.use, closing: r.closing, max_days: r.max_days, min_stock: r.min_stock, min_days: r.min_days } : null;
+      return r ? { label: block.label, opening: r.opening, lot: r.lot, use: r.use, closing: r.closing, max_days: r.max_days, min_stock: r.min_stock, min_days: r.min_days, min_days_target: r.min_days_target, max_days_target: r.max_days_target, min_kg: r.min_kg, max_kg: r.max_kg, at_min: r.at_min } : null;
     }).filter(Boolean);
     const p = (model?.pool ?? []).find((x) => x.day === g.day);
     const docs = (g.events ?? []).map((e) => ({
@@ -30,6 +30,8 @@ export function levelGridRows({ sheetGrid, model, statusLabel = (status) => stat
 const LEVEL_PARTS = [
   ["opening", "Opening", "right"], ["received", "Received / top-up", "right"], ["use", "Pro-rata", "right"], ["closing", "Closing", "right"],
   ["max_days", "Max Days", "right"], ["min_stock", "Min Stock", "right"], ["min_days", "Min Days", "right"],
+  // The level's own Min / Max (what the engine compares the level with): days, and KG = days × its coming daily use; flag when at / below Min.
+  ["min_days_target", "Min (days)", "right"], ["min_kg", "Min (KG)", "right"], ["max_days_target", "Max (days)", "right"], ["max_kg", "Max (KG)", "right"], ["at_min", "At / below Min", "left"],
 ];
 
 /** @returns {Array<{key:string,label:string,width:string,align?:string,value:(row:any)=>string|number|null}>} */
@@ -43,12 +45,13 @@ export function levelGridSpec(levelLabels, unitLabel) {
   ];
   levelLabels.forEach((label, i) => {
     for (const [part, text, align] of LEVEL_PARTS) {
-      const days = part.endsWith("days");
+      const days = part.endsWith("days") || part.endsWith("days_target");
       cols.push({
-        key: `lvl${i}|${part}`, label: `${label} — ${text}`, width: days ? "80px" : "120px", align,
+        key: `lvl${i}|${part}`, label: `${label} — ${text}`, width: days || part === "at_min" ? "100px" : "120px", align,
         value: (r) => {
           const l = r.levels.find((x) => x.label === label);
           if (!l) return null;
+          if (part === "at_min") return l.at_min ? "AT / BELOW MIN" : "";
           const v = part === "received" ? l.lot : l[part];
           return part === "received" && !v ? null : v === null || v === undefined ? null : n(v);
         },

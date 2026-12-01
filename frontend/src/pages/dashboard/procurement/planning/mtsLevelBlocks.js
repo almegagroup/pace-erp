@@ -23,10 +23,16 @@ export function levelBlocks({ levelsDaily, events, typedLots, plannedByDay, mate
       .map((e) => ({ day: e.day, level: e.level, kind: e.kind, qty: e.qty, wanted: e.wanted, shortfall: e.shortfall, pool_before: e.pool_before })),
     lots,
   });
+  // The level's own Min and Max in KG: its Min / Max days × its coming daily use (what the engine compares a level with).
+  const ahead = (rows, i, n) => rows.slice(i, i + Math.floor(Number(n) || 0)).reduce((sum, r) => sum + r.use, 0);
+  const withThresholds = (l, rows) => rows.map((r, i) => {
+    const minKg = ahead(rows, i, l.target_days);
+    return { ...r, min_days_target: l.target_days ?? null, max_days_target: l.max_days ?? null, min_kg: Math.round(minKg * 1000) / 1000 + 0, max_kg: Math.round(ahead(rows, i, l.max_days) * 1000) / 1000 + 0, at_min: minKg > 0 && r.closing <= minKg + EPS };
+  });
   const blocks = levelsDaily.levels.map((l, i) => ({
     label: l.label, kind: l.level_kind, members: l.members,
     min_days: l.target_days, max_days: l.max_days, critical_days: l.critical_days,
-    rows: sim.levels[i].rows,
+    rows: withThresholds(l, sim.levels[i].rows),
   }));
   const fmt = (n) => Math.round(Number(n) || 0).toLocaleString("en-IN");
   const poolRows = sim.pool.map((row) => {

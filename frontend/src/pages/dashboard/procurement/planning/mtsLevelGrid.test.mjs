@@ -8,7 +8,7 @@ const sheetGrid = [1, 2, 3].map((d) => ({
   events: d === 2 ? [{ kind: "ARRIVAL", member: "A", qty: 700, reference: "PO X/1 · CSN 111", vendor: "Shandong", status: "In transit" }]
     : d === 3 ? [{ kind: "ENGINE", member: "B", qty: 300, vendor: "Nouryon", po_by: "2026-11-15", why: "refill" }] : [],
 }));
-const mkRows = (reserve) => [1, 2, 3].map((d, i) => ({ day: day(d), opening: reserve[i] + 10, lot: d === 2 ? 40 : 0, use: 10, closing: reserve[i], max_days: 5, min_stock: reserve[i], min_days: 4 }));
+const mkRows = (reserve) => [1, 2, 3].map((d, i) => ({ day: day(d), opening: reserve[i] + 10, lot: d === 2 ? 40 : 0, use: 10, closing: reserve[i], max_days: 5, min_stock: reserve[i], min_days: 4, min_days_target: 2, max_days_target: 4, min_kg: 20, max_kg: 40, at_min: d === 3 }));
 const model = {
   blocks: [{ label: "Exclusive — A", rows: mkRows([90, 130, 120]) }, { label: "G", rows: mkRows([190, 180, 170]) }],
   pool: [1, 2, 3].map((d) => ({ day: day(d), before: 500, after: 500 - (d === 2 ? 40 : 0), landed: d === 2 ? "A 700 — PO X/1 · CSN 111" : "", gave: d === 2 ? "Exclusive — A +40" : "" })),
@@ -29,16 +29,18 @@ test("an engine lot is marked as the projection, your lot as yours, an arrival b
   assert.deepEqual(rows[2].docs.map((d) => d.tag), ["Engine lot (projection)"]);
 });
 
-test("the column spec: Date, ETA to Plant, Quantity to Dispatch, 7 columns per level, Pool, then PO / CSN, Qty, Supplier, Status", () => {
+test("the column spec: Date, ETA to Plant, Quantity to Dispatch, 12 columns per level, Pool, then PO / CSN, Qty, Supplier, Status", () => {
   const spec = levelGridSpec(["Exclusive — A", "G"], "KG");
   const keys = spec.map((c) => c.key);
   assert.deepEqual(keys.slice(0, 3), ["day", "eta_qty", "dispatch"]);
-  assert.equal(keys.filter((k) => k.startsWith("lvl0|")).length, 7);
-  assert.equal(keys.filter((k) => k.startsWith("lvl1|")).length, 7);
+  assert.equal(keys.filter((k) => k.startsWith("lvl0|")).length, 12);
+  assert.equal(keys.filter((k) => k.startsWith("lvl1|")).length, 12);
+  assert.ok(["min_days_target", "min_kg", "max_days_target", "max_kg", "at_min"].every((p) => keys.includes(`lvl0|${p}`)), "the level's own Min and Max are their own columns");
   assert.deepEqual(keys.slice(-6), ["pool", "po_csn", "doc_qty", "supplier", "status", "note"]);
   const rows = levelGridRows({ sheetGrid, model });
   const byKey = Object.fromEntries(spec.map((c) => [c.key, c]));
   assert.equal(byKey["lvl0|received"].value(rows[1]), 40);
+  assert.deepEqual([byKey["lvl0|min_kg"].value(rows[1]), byKey["lvl0|max_kg"].value(rows[1]), byKey["lvl0|at_min"].value(rows[1]), byKey["lvl0|at_min"].value(rows[2])], [20, 40, "", "AT / BELOW MIN"]);
   assert.equal(byKey.po_csn.value(rows[1]), "PO X/1 · CSN 111");
   assert.equal(byKey.status.value(rows[2]), "Engine lot (projection)");
   assert.equal(byKey.pool.value(rows[1]), "500 → 460");

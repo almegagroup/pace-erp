@@ -51,3 +51,12 @@ test("the Pool rows say what landed that day (PO / CSN, engine lot, your lot) an
   assert.deepEqual(out.pool.map((p) => p.landed), ["", "A 700 — PO X/1 · CSN 111", "B 900 — Engine lot (2026-12-03) · Your lot A 300"]);
   assert.deepEqual(out.pool.map((p) => p.gave), ["", "", ""], "no level was topped up in this fixture");
 });
+
+test("each level row carries the level's own Min and Max in days and KG (days × its coming daily use) and an at-or-below-Min flag", () => {
+  const ld = { levels: [{ level_kind: "OWN", label: "Exclusive — A", members: ["A"], target_days: 2, max_days: 4, critical_days: 1, days: days.map((day, i) => ({ day, use: 10, reserve: [90, 15, 5][i] })) }], pool: levelsDaily.pool };
+  const out = levelBlocks({ levelsDaily: ld, events: [], typedLots: {}, plannedByDay: {}, materialLabel: "A" });
+  const rows = out.blocks[0].rows;
+  assert.deepEqual([rows[0].min_kg, rows[0].max_kg, rows[0].min_days_target, rows[0].max_days_target], [20, 30, 2, 4]);
+  assert.deepEqual([rows[0].at_min, rows[1].at_min, rows[2].at_min], [false, true, true], "90 > 20; 15 <= Min 20; 5 <= Min 10 (only one day left in the horizon)");
+  assert.equal(rows[2].min_kg, 10, "only the days that exist in the horizon are counted (3 days here, so Max 4 d = 30)");
+});

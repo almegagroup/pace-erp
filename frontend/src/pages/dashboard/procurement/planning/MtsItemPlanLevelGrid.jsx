@@ -17,9 +17,10 @@ export default function MtsItemPlanLevelGrid({ rows, spec, qtyColumn, approximat
   const columns = spec.map((c) => {
     const base = { key: c.key, label: c.label, width: c.width, align: c.align, copyValue: (r) => { const v = c.value(r); return v === null || v === undefined ? "" : String(v); } };
     if (c.key === "dispatch" && qtyColumn) return { ...base, filterable: false, render: (r) => qtyColumn.render(r.raw), copyValue: (r) => qtyColumn.copyValue?.(r.raw) ?? "" };
+    if (c.key.endsWith("|at_min")) return { ...base, render: (r) => { const v = c.value(r); return v ? <span className="font-semibold text-rose-700">{v}</span> : ""; } };
     if (c.key === "day") return { ...base, render: (r) => <span className="font-semibold">{r.day}</span> };
     if (["pool", "po_csn", "doc_qty", "supplier", "status", "note"].includes(c.key)) return { ...base, render: (r) => <span className="whitespace-normal text-xs">{c.value(r) ?? ""}</span> };
-    return { ...base, render: (r) => { const v = c.value(r); return typeof v === "number" ? (c.key.endsWith("days") ? String(v) : q(v)) : v ?? ""; } };
+    return { ...base, render: (r) => { const v = c.value(r); return typeof v === "number" ? (c.key.endsWith("days") || c.key.endsWith("days_target") ? String(v) : q(v)) : v ?? ""; } };
   });
   return (
     <section className="grid gap-1">
