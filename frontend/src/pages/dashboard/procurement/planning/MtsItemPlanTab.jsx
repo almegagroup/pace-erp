@@ -23,7 +23,8 @@ import { getMtsItemPlan, getMtsItemPlanOtherCompanies, getMtsPlanning, listMtsIt
 import { TargetWhatIf, VendorDateCompare } from "./MtsItemPlanWhatIf.jsx";
 import { lotVendorFlags } from "./mtsItemPlanLots.js";
 import { applySheetDeltas, typedToDeltas } from "./mtsSheetGrid.js";
-import MtsItemPlanLevelBlocks from "./MtsItemPlanLevelBlocks.jsx";
+import MtsItemPlanLevelGrid from "./MtsItemPlanLevelGrid.jsx";
+import { levelGridRows, levelGridSpec } from "./mtsLevelGrid.js";
 import MtsItemPlanLotDetail from "./MtsItemPlanLotDetail.jsx";
 import MtsItemPlanLotsTable from "./MtsItemPlanLotsTable.jsx";
 import { levelBlocks } from "./mtsLevelBlocks.js";
@@ -312,6 +313,8 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
     () => lotsTableRows({ plan, materialId, materialLabel: memberName.get(materialId) ?? null, typedLots, choices: lotChoices, sheetGrid, model: levelModel }),
     [plan, materialId, memberName, typedLots, lotChoices, sheetGrid, levelModel],
   );
+  const levelGridData = useMemo(() => levelGridRows({ sheetGrid, model: levelModel, statusLabel: (status) => STATUS_LABEL[status] ?? status }), [sheetGrid, levelModel]);
+  const levelGridCols = useMemo(() => levelGridSpec(levelModel.blocks.map((b) => b.label), uom), [levelModel, uom]);
 
 
   const predictionColumns = [
@@ -704,7 +707,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
         dayColumns: gridColumns.map((c) => ({ key: c.key, label: c.label })),
         dayRows: sheetGrid,
         getDayCell: (row, column) => gridColumns.find((c) => c.key === column.key)?.copyValue?.(row) ?? row[column.key] ?? "",
-        levelModel, lotRows, unitLabel: uom,
+        levelModel, lotRows, unitLabel: uom, levelGrid: plan?.family?.is_family ? { rows: levelGridData, spec: levelGridCols } : null,
         unsaved: Object.keys(typedLots).length > 0 || csnMoves.length > 0 || Boolean(preview),
         approximate: levelModel.approximate,
       });
@@ -821,7 +824,12 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
           </div>
           <WaterfallVerdict waterfall={view.waterfall} futureOrders={view.future_orders} />
           <div className="grid gap-2">
-            {plan.family.is_family ? <MtsItemPlanLevelBlocks model={levelModel} unitLabel={uom} /> : null}
+            {plan.family.is_family ? (
+              <MtsItemPlanLevelGrid
+                rows={levelGridData} spec={levelGridCols} qtyColumn={gridColumns.find((c) => c.key === "planned_lot")}
+                approximate={levelModel.approximate || Object.keys(typedLots).length > 0} note={levelModel.note}
+              />
+            ) : null}
             <MtsItemPlanLotDetail plan={plan} materialId={materialId} typedLots={typedLots} choices={lotChoices} onChoose={chooseLotSource} unitLabel={uom} />
             <MtsItemPlanLotsTable rows={lotRows} levelLabels={levelModel.blocks.map((b) => b.label)} unitLabel={uom} approximate={levelModel.approximate || Object.keys(typedLots).length > 0} />
             <section className="grid content-start gap-1">

@@ -46,3 +46,13 @@ test("the Lots sheet carries every lot with its dates, quantity and each level's
   const lot = rows.find((r) => r.includes("2026-12-03"));
   assert.ok(lot.includes("80 → 150") && lot.includes("500 → 440") && lot.includes("Shandong"));
 });
+
+test("the one wide Family table is a sheet of its own, with the same columns and values as the screen", async () => {
+  const spec = [{ key: "day", label: "Date", width: "100px", value: (r) => r.day }, { key: "pool", label: "Pool before → after", width: "170px", value: (r) => `${r.pool.before} → ${r.pool.after}` }];
+  const wb = buildItemPlanWorkbook(ExcelJS, { ...input, levelGrid: { spec, rows: [{ day: "2026-12-02", pool: { before: 500, after: 460 } }] } });
+  const sheet = wb.getWorksheet("Family table");
+  assert.ok(sheet, "sheet exists");
+  const rows = []; sheet.eachRow((r) => rows.push(r.values.slice(1).map((v) => String(v ?? ""))));
+  assert.ok(rows.some((r) => r.join("|") === "Date|Pool before → after"));
+  assert.ok(rows.some((r) => r.join("|") === "2026-12-02|500 → 460"));
+});

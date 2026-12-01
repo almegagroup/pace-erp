@@ -43,6 +43,13 @@ export function buildItemPlanWorkbook(ExcelJS, input) {
   preamble(day, input);
   addTable(day, input.dayColumns.map((c) => c.label), input.dayRows.map((r) => input.dayColumns.map((c) => input.getDayCell(r, c))), new Set(input.dayColumns.map((_, i) => i)));
 
+  if (input.levelGrid?.spec?.length) {
+    const sheet = wb.addWorksheet(sheetName("Family table", used));
+    preamble(sheet, { ...input, title: [["Family table", "Every level side by side with the Pool and the day's PO / CSN (same columns as the screen)"]] });
+    addTable(sheet, input.levelGrid.spec.map((c) => c.label), input.levelGrid.rows.map((r) => input.levelGrid.spec.map((c) => c.value(r) ?? "")),
+      new Set(input.levelGrid.spec.map((c, i) => (c.align === "right" ? i : -1)).filter((i) => i >= 0)));
+  }
+
   for (const block of input.levelModel?.blocks ?? []) {
     const sheet = wb.addWorksheet(sheetName(`Level ${block.label}`, used));
     preamble(sheet, { ...input, title: [["Level", block.label], ["Min / Max / Critical days", `${block.min_days ?? "—"} / ${block.max_days ?? "—"} / ${block.critical_days ?? "—"}`], ["Members", (block.members ?? []).join("; ")]] });
