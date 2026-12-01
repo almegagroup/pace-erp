@@ -1146,3 +1146,19 @@ Deno.test("same-day QA release: P321 moves stock QA -> Unrestricted today, nothi
   ]);
   assert(back.length === 0, "a leg and its exact reversal net to nothing");
 });
+
+Deno.test("same-day QA release: a GR posted AND released today is not shifted into opening (counted as an arrival instead)", () => {
+  const legs = [
+    { material_id: "GAB", storage_location_id: "R2", stock_type_code: "QUALITY_INSPECTION", direction: "OUT", qty: 10000 },
+    { material_id: "GAB", storage_location_id: "R2", stock_type_code: "UNRESTRICTED", direction: "IN", qty: 10000 },
+  ];
+  // QI was empty at the start of the day: the whole release is today's own receipt.
+  assert(sameDayStockTypeShift(legs, new Map([["GAB|R2", 0]])).length === 0, "nothing was in QI at day start -> no shift");
+  // 4000 was already in QI yesterday, 6000 arrived today: only the 4000 shifts.
+  const part = sameDayStockTypeShift(legs, new Map([["GAB|R2", 4000]]));
+  const get = (type: string) => part.find((r) => r.stock_type_code === type)?.qty;
+  assert(get("QUALITY_INSPECTION") === -4000 && get("UNRESTRICTED") === 4000, `got ${JSON.stringify(part)}`);
+  // Everything was already in QI: unchanged.
+  const full = sameDayStockTypeShift(legs, new Map([["GAB|R2", 10000]]));
+  assert(full.find((r) => r.stock_type_code === "UNRESTRICTED")?.qty === 10000, "fully pre-existing QI shifts in full");
+});
