@@ -41,3 +41,13 @@ test("a family with one level only still renders that block and the Pool", () =>
   assert.deepEqual(out.blocks.map((b) => b.label), ["Exclusive — A"]);
   assert.equal(out.pool.length, 3);
 });
+
+test("the Pool rows say what landed that day (PO / CSN, engine lot, your lot) and which level it was given to", () => {
+  const events = [
+    { day: "2026-12-02", kind: "RECEIPT", level: "Pool", material: "A", qty: 700, references: ["PO X/1 · CSN 111"] },
+    { day: "2026-12-03", kind: "RECEIPT", level: "Pool", material: "B", qty: 900, references: ["Engine lot (2026-12-03)"] },
+  ];
+  const out = levelBlocks({ levelsDaily, events, typedLots: { "2026-12-03": 300 }, plannedByDay: {}, materialLabel: "A", extraLots: [] });
+  assert.deepEqual(out.pool.map((p) => p.landed), ["", "A 700 — PO X/1 · CSN 111", "B 900 — Engine lot (2026-12-03) · Your lot A 300"]);
+  assert.deepEqual(out.pool.map((p) => p.gave), ["", "", ""], "no level was topped up in this fixture");
+});

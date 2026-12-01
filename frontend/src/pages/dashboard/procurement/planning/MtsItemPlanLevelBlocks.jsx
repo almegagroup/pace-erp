@@ -27,8 +27,10 @@ export default function MtsItemPlanLevelBlocks({ model, unitLabel }) {
   ];
   const poolColumns = [
     { key: "day", label: "Date", width: "100px", copyValue: (r) => r.day },
-    { key: "before", label: `Pool before${uom}`, width: "150px", align: "right", render: (r) => q(r.before), copyValue: (r) => q(r.before) },
-    { key: "after", label: `Pool after${uom}`, width: "150px", align: "right", render: (r) => q(r.after), copyValue: (r) => q(r.after) },
+    { key: "before", label: `Pool before${uom}`, width: "140px", align: "right", render: (r) => q(r.before), copyValue: (r) => q(r.before) },
+    { key: "landed", label: "Landed in the pool (PO / CSN · engine lot · your lot)", width: "420px", render: (r) => <span className="whitespace-normal text-xs">{r.landed || ""}</span>, copyValue: (r) => r.landed ?? "" },
+    { key: "gave", label: "Given to levels (top-up)", width: "300px", render: (r) => <span className="whitespace-normal text-xs">{r.gave || ""}</span>, copyValue: (r) => r.gave ?? "" },
+    { key: "after", label: `Pool after${uom}`, width: "140px", align: "right", render: (r) => q(r.after), copyValue: (r) => q(r.after) },
   ];
   return (
     <section className="grid gap-2">

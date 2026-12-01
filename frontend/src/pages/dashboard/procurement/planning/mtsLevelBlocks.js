@@ -28,5 +28,16 @@ export function levelBlocks({ levelsDaily, events, typedLots, plannedByDay, mate
     min_days: l.target_days, max_days: l.max_days, critical_days: l.critical_days,
     rows: sim.levels[i].rows,
   }));
-  return { blocks, pool: sim.pool, note: sim.note, approximate: lots.length > 0 };
+  const fmt = (n) => Math.round(Number(n) || 0).toLocaleString("en-IN");
+  const poolRows = sim.pool.map((row) => {
+    const landed = [
+      ...(events ?? []).filter((e) => e.kind === "RECEIPT" && e.day === row.day && e.qty > 0.5)
+        .map((e) => `${e.material ?? ""} ${fmt(e.qty)}${e.references?.length ? ` — ${e.references.join(", ")}` : ""}`.trim()),
+      ...lots.filter((l) => l.day === row.day && l.qty > 0.5).map((l) => `Your lot ${l.material ?? ""} ${fmt(l.qty)}`.replace(/\s+/g, " ").trim()),
+      ...lots.filter((l) => l.day === row.day && l.qty < -0.5).map((l) => `Removed ${fmt(-l.qty)}`),
+    ];
+    const gave = blocks.flatMap((b) => { const r = b.rows.find((x) => x.day === row.day); return r && r.lot > 0.5 ? [`${b.label} +${fmt(r.lot)}`] : []; });
+    return { ...row, landed: landed.join(" · ").replace(" · Your lot", " · Your lot"), gave: gave.join(" · ") };
+  });
+  return { blocks, pool: poolRows, note: sim.note, approximate: lots.length > 0 };
 }

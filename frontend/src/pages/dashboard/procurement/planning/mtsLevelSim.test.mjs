@@ -78,3 +78,13 @@ test("a level that was waiting below its Min takes a lot up to its Max the day i
   assert.equal(out.levels[0].rows[2].closing, 30, "5 held + 35 received − the day's use of 10");
   assert.equal(out.pool[2].after, 65, "the pool keeps the rest");
 });
+
+test("the first-day opening reserve is the level's opening, not a receipt: no negative opening, Min Stock or 0 days", () => {
+  const d3 = ["2026-12-01", "2026-12-02", "2026-12-03"];
+  const level = { label: "N", target_days: 2, max_days: 4, days: d3.map((day, i) => ({ day, use: 10, reserve: [30, 20, 10][i] })) };
+  const events = [{ day: "2026-12-01", level: "N", kind: "OPENING_RESERVE", qty: 40, wanted: 40, shortfall: 0, pool_before: 40 }];
+  const out = simulateLevels({ levels: [level], pool: d3.map((day) => ({ day, qty: 0 })), events, lots: [] });
+  const first = out.levels[0].rows[0];
+  assert.deepEqual([first.lot, first.opening, first.closing, first.min_stock, first.min_days], [0, 40, 30, 30, 3]);
+  assert.ok(out.levels[0].rows.every((r) => !Object.is(r.opening, -0) && !Object.is(r.min_stock, -0)));
+});

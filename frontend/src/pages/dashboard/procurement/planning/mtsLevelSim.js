@@ -12,7 +12,7 @@
  */
 
 const EPS = 0.0005;
-const round = (n) => Math.round(n * 1000) / 1000;
+const round = (n) => Math.round(n * 1000) / 1000 + 0; // + 0 turns -0 into 0
 
 function wholeDays(stock, use) {
   if (!(Number(use) > EPS)) return null;
@@ -89,7 +89,9 @@ export function simulateLevels({ levels, pool, events, lots }) {
         baseDelta += (Number(e.qty) || 0) - fromBase;
         const change = give - (Number(e.qty) || 0);
         if (Math.abs(change) > EPS) delta.set(e.level, delta.get(e.level) + change);
-        lotOf.get(e.level).set(day, give);
+        // The first-day 'opening reserve' is stock set aside from today's stock — the level's OPENING, not something received. Only what
+        // the user's lots add on top of it is shown as received.
+        lotOf.get(e.level).set(day, e.kind === "OPENING_RESERVE" ? Math.max(0, give - (Number(e.qty) || 0)) : give);
       }
     }
     // A level already at / below its Min that no engine event served today (it was waiting, the pool was empty) takes what the pool now
