@@ -40,26 +40,6 @@ const addDaysIso = (day: string | null, n: number | null) => (day && n !== null 
  */
 const ROLLING_EXTRA_MONTHS = PLANNING_EXTRA_MONTHS;
 
-/** Every user lot of every item of the company (current plan versions). */
-async function loadAllCurrentLots(companyId: string): Promise<OptimizerManualLot[]> {
-  const { data, error } = await serviceRoleClient.schema("erp_planning").from("mts_item_plan_scenario")
-    .select("overrides").eq("company_id", companyId).eq("is_current", true).limit(5000);
-  if (error) {
-    const code = String((error as { code?: string }).code ?? "");
-    if (code === "42P01" || code === "PGRST205" || code === "PGRST106") return [];
-    throw new Error("MTS_SCENARIO_LOAD_FAILED");
-  }
-  const lots: OptimizerManualLot[] = [];
-  for (const row of (data ?? []) as JsonRecord[]) {
-    const list = (row.overrides as { manual_lots?: JsonRecord[] } | null)?.manual_lots ?? [];
-    for (const l of list) {
-      const lot = { material_id: text(l.material_id), plant_eta: text(l.plant_eta).slice(0, 10), qty_base: Number(l.qty_base ?? 0), vendor_id: text(l.vendor_id) || null };
-      if (lot.material_id && /^\d{4}-\d{2}-\d{2}$/.test(lot.plant_eta) && lot.qty_base > 0) lots.push(lot);
-    }
-  }
-  return lots;
-}
-
 export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerContext): Promise<Response> {
   try {
     const url = new URL(req.url);
@@ -71,10 +51,11 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
     const parsed = readParams(url, todayInIndia());
     if (parsed.error) return fail(req, ctx, parsed.error[0], 400, parsed.error[1]);
 
-    const [userLots, companyRes] = await Promise.all([
-      loadAllCurrentLots(companyId),
-      serviceRoleClient.schema("erp_master").from("companies").select("company_code, company_name").eq("id", companyId).maybeSingle(),
-    ]);
+    // Owner 2026-12-01: the Item Plan is the planner's own playground. Its saved quantities are NOT part of the downloaded plan any
+    // more (they used to be loaded here and counted, which put test lots into the Excel and tripped the self-check). The plan is the
+    // engine's own plan from stock, the recorded orders and demand only.
+    const userLots: OptimizerManualLot[] = [];
+    const companyRes = await serviceRoleClient.schema("erp_master").from("companies").select("company_code, company_name").eq("id", companyId).maybeSingle();
     const plan = await computePlanning({ companyId, ...parsed.params!, extraMonths: ROLLING_EXTRA_MONTHS, manualLots: userLots, scheduleChecks: true });
     const { req: reqData, projection, projectionAdvice, projectionPure, projectionShown, assembly, calendar, vendorOptions, selections } = plan._internal;
     const mattersForGaps = (m: string) => {
