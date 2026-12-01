@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { flowRows, matrixGrid, waterfallVerdict } from "./mtsWaterfall.js";
+import { flowRows, matrixGrid, waterfallLines } from "./mtsWaterfall.js";
 
 const waterfall = {
   events: [
@@ -33,16 +33,31 @@ test("the Material x Level grid adds up row by row and says so", () => {
   assert.equal(broken.ok, false);
 });
 
-test("the first sentence names the short level, the amount, the date and the order", () => {
-  const verdict = waterfallVerdict(waterfall, [{ material_name: "TS U2121", qty: 25000, po_by: "2027-01-12", eta_plant: "2027-03-18" }]);
-  assert.equal(verdict.tone, "warn");
-  assert.match(verdict.text, /Group B will be short about 28,904 KG from 2027-03-19/);
-  assert.match(verdict.text, /Order TS U2121 \(25,000\) by 2027-01-12/);
-  const fine = waterfallVerdict({ events: [waterfall.events[0]] });
-  assert.equal(fine.tone, "ok");
+test("one plain sentence per short level: what is missing, from when, what it means, and what supplies it", () => {
+  const lines = waterfallLines(waterfall, [{ material_name: "TS U2121", qty: 25000, po_by: "2027-01-12", eta_plant: "2027-03-18", covers: "Group B" }], "2026-12-01");
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].level, "Group B");
+  assert.equal(lines[0].tone, "warn");
+  assert.match(lines[0].text, /Group B reaches its Min on 2027-03-19 and the pool cannot refill it to Max: 28,904 KG missing/);
+  assert.match(lines[0].text, /Engine order: TS U2121 25,000 by 2027-01-12, lands 2027-03-18/);
+  assert.ok(!/stock-out|runs out/i.test(lines[0].text) || /not a stock-out/i.test(lines[0].text), "it never calls a below-Max reserve a stock-out");
+  const fine = waterfallLines({ events: [waterfall.events[0]] });
+  assert.deepEqual(fine.map((l) => l.tone), ["ok"]);
 });
 
-test("a short Exclusive level is shown as the worst case", () => {
-  const verdict = waterfallVerdict({ events: [{ day: "2027-03-27", kind: "TOP_UP", level_kind: "OWN", level: "Exclusive — Gabrosa", shortfall: 3335 }] });
-  assert.equal(verdict.tone, "bad");
+test("the opening reserve that cannot reach Max is said so ('today', not a stock-out), and the next supply is named from the receipts", () => {
+  const w = { events: [
+    { day: "2026-12-01", kind: "OPENING_RESERVE", level_kind: "GROUP", level: "G", qty: 100, wanted: 7658, shortfall: 7558, pool_before: 100, pool_after: 0, by_material: [], references: [] },
+    { day: "2026-12-29", kind: "RECEIPT", level_kind: "POOL", level: "Pool", material: "TS", qty: 25000, wanted: 0, shortfall: 0, pool_before: 0, pool_after: 0, by_material: [], references: ["PO ASCP2627-0133/1 · CSN 3000000239"] },
+  ] };
+  const [line] = waterfallLines(w, [{ material_name: "TS U2121", qty: 25000, po_by: "2026-11-15", eta_plant: "2027-01-20", covers: "G" }], "2026-12-01");
+  assert.match(line.text, /G cannot be set aside up to its Max today: 7,558 KG missing \(not a stock-out\)/);
+  assert.match(line.text, /Next supply: PO ASCP2627-0133\/1 · CSN 3000000239 \(TS 25,000\) lands 2026-12-29/);
+  assert.match(line.text, /Engine order: TS U2121 25,000 by 2026-11-15, lands 2027-01-20 — its PO-by date has passed/);
+});
+
+test("a short level with nothing to supply it says so", () => {
+  const [line] = waterfallLines({ events: [{ day: "2027-03-27", kind: "TOP_UP", level_kind: "OWN", level: "Exclusive — Gabrosa", shortfall: 3335, wanted: 3335 }] }, [], "2026-12-01");
+  assert.equal(line.tone, "bad");
+  assert.match(line.text, /No receipt or engine order covers it yet/);
 });

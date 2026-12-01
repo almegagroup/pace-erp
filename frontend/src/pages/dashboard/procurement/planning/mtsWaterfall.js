@@ -47,19 +47,35 @@ export function matrixGrid(waterfall, day) {
   return { day: snapshot.day, levels, rows, ok: rows.every((r) => r.ok) };
 }
 
-/** The sentence a reader sees first: which level is short, by how much, and the order that closes it. */
-export function waterfallVerdict(waterfall, futureOrders = []) {
+/**
+ * What a reader sees first: one plain sentence per level that cannot be filled to its Max (owner 2026-12-01). It says which level, how
+ * much is missing and from when, that this is the reserve being below Max (not a stock-out), and what supplies it: the next receipt
+ * (CSN / PO) or the engine's order, and whether that order's PO-by date has already passed.
+ */
+export function waterfallLines(waterfall, futureOrders = [], asOf = null) {
   const events = waterfall?.events ?? [];
   const firstShort = new Map();
   for (const event of events) {
     if (event.level_kind === "POOL" || !(event.shortfall > 1)) continue;
     if (!firstShort.has(event.level)) firstShort.set(event.level, event);
   }
-  if (firstShort.size === 0) return { tone: "ok", text: "Every level is filled to its Max from the pool for the whole horizon. No order is needed for the waterfall." };
-  const parts = [...firstShort.values()].map((event) => `${event.level} will be short about ${KG(event.shortfall)} KG from ${event.day}`);
-  if (futureOrders === null) return { tone: firstShort.size && [...firstShort.keys()].some((l) => String(l).startsWith("Exclusive")) ? "bad" : "warn", text: `${[...firstShort.values()].map((event) => `${event.level} will be short about ${KG(event.shortfall)} KG from ${event.day}`).join("; ")}.` };
-  const order = (futureOrders ?? []).filter((o) => o.po_by).sort((a, b) => String(a.po_by).localeCompare(String(b.po_by)))[0];
-  const action = order ? ` Order ${order.material_name} (${KG(order.qty)}) by ${order.po_by}; it lands ${order.eta_plant}.` : " No engine order covers it yet.";
-  const narrow = [...firstShort.keys()].filter((l) => String(l).startsWith("Exclusive"));
-  return { tone: narrow.length ? "bad" : "warn", text: `${parts.join("; ")}.${action}` };
+  if (firstShort.size === 0) return [{ tone: "ok", level: null, text: "Every level is filled to its Max from the pool for the whole horizon. No order is needed for the waterfall." }];
+  return [...firstShort.values()].map((event) => {
+    const missing = `${KG(event.shortfall)} KG missing`;
+    const head = event.kind === "OPENING_RESERVE"
+      ? `${event.level} cannot be set aside up to its Max today: ${missing} (not a stock-out).`
+      : `${event.level} reaches its Min on ${event.day} and the pool cannot refill it to Max: ${missing}.`;
+    const receipt = events.filter((e) => e.kind === "RECEIPT" && e.day >= event.day)
+      .sort((a, b) => String(a.day).localeCompare(String(b.day)))[0];
+    const supply = receipt
+      ? ` Next supply: ${receipt.references?.length ? `${receipt.references.join(", ")} ` : ""}(${receipt.material ?? ""} ${KG(receipt.qty)}) lands ${receipt.day}.`
+      : "";
+    const order = (futureOrders ?? []).filter((o) => o.po_by && (!o.covers || String(o.covers).includes(String(event.level).replace(/^Exclusive — /, "")) || String(o.covers).includes(event.level)))
+      .sort((a, b) => String(a.po_by).localeCompare(String(b.po_by)))[0]
+      ?? (futureOrders ?? []).filter((o) => o.po_by).sort((a, b) => String(a.po_by).localeCompare(String(b.po_by)))[0];
+    const passed = order && asOf && order.po_by < asOf ? " — its PO-by date has passed" : "";
+    const action = order ? ` Engine order: ${order.material_name} ${KG(order.qty)} by ${order.po_by}, lands ${order.eta_plant}${passed}.` : "";
+    const none = !receipt && !order ? " No receipt or engine order covers it yet." : "";
+    return { tone: String(event.level).startsWith("Exclusive") ? "bad" : "warn", level: event.level, text: `${head}${supply}${action}${none}` };
+  });
 }

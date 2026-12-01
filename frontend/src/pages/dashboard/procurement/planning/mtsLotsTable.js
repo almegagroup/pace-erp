@@ -5,7 +5,7 @@
  */
 import { csnOptions, lotLegs } from "./mtsLotLegs.js";
 
-export function lotsTableRows({ plan, materialId, materialLabel, typedLots, choices, sheetGrid, model }) {
+export function lotsTableRows({ plan, materialId, materialLabel, typedLots, choices, sheetGrid, model, picks = {} }) {
   const typedDays = new Set(Object.entries(typedLots ?? {}).filter(([, v]) => Number(v) > 0).map(([d]) => d));
   const gridByDay = new Map((sheetGrid ?? []).map((g) => [g.day, g]));
   const holdingsOn = (day) => {
@@ -25,9 +25,25 @@ export function lotsTableRows({ plan, materialId, materialLabel, typedLots, choi
   const csns = csnOptions(plan?.arrivals, materialId);
   const rows = [];
 
+  const labelOf = (c) => c.material_label ?? `${c.material_code ?? ""} ${c.material_name ?? ""}`.trim();
   for (const p of plan?.prediction ?? []) {
     if (p.source !== "ENGINE" || !p.date || typedDays.has(p.date)) continue;
-    rows.push({ key: `E|${p.date}|${p.material}`, source: "Engine", material: p.material, vendor: p.supplier ?? null, po_csn: null, import_etd: p.import_etd ?? null, port_eta: p.port_eta ?? null, qty: p.qty, ...common(p.date) });
+    const key = `E|${p.date}|${p.material}`;
+    // Owner 2026-12-01: an engine (projection) lot can be tried with another item or vendor; its ETD / port / PO-by are worked back again
+    // from the same plant date. Display only — the levels and the pool keep the engine's own lot.
+    const pick = picks[key] ?? { materialId: p.material_id, vendorId: p.vendor_id };
+    const pickedChoice = (plan?.vendor_choices ?? []).find((c) => c.material_id === pick.materialId) ?? null;
+    const option = (pickedChoice?.options ?? []).find((o) => o.vendor_id === pick.vendorId) ?? null;
+    const legs = option ? lotLegs({ plantDate: p.date, vendorOption: option, portToPlantDays: pickedChoice?.port_to_plant_days ?? null, qty: Number(p.qty) }) : null;
+    const changed = Boolean(picks[key]);
+    rows.push({
+      key, source: "Engine", material: changed && pickedChoice ? labelOf(pickedChoice) : p.material, vendor: option?.vendor_label ?? p.supplier ?? null, po_csn: null,
+      import_etd: legs ? legs.import_etd : p.import_etd ?? null, port_eta: legs ? legs.port_eta : p.port_eta ?? null, po_by: legs ? legs.po_by : null,
+      too_early: legs ? legs.too_early : false, note: legs?.note ?? null, qty: p.qty, ...common(p.date),
+      pick_material_id: pick.materialId ?? null, pick_vendor_id: pick.vendorId ?? null,
+      material_options: (plan?.vendor_choices ?? []).map((c) => ({ id: c.material_id, label: labelOf(c) })),
+      vendor_options: (pickedChoice?.options ?? []).map((o) => ({ id: o.vendor_id, label: o.vendor_label })),
+    });
   }
   for (const [day, qty] of Object.entries(typedLots ?? {})) {
     if (!(Number(qty) > 0)) continue;

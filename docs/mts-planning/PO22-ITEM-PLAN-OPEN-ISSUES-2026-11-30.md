@@ -24,3 +24,12 @@ Status: NOTES ONLY. Nothing below is fixed yet. Owner will fix all of it togethe
 ## Rules to keep
 - No engine / core logic change for the Item Plan view (owner, repeated).
 - CSN is changed only in CSN Tracker; the table just re-reads it.
+
+## Update 2026-12-01 — the remaining items are done
+- Yellow line: one sentence per short level (what is missing, from when, that it is the reserve below Max not a stock-out, next supply
+  by PO / CSN, the engine order and whether its PO-by date has passed). `mtsWaterfall.js` `waterfallLines`.
+- Day columns named: "Max Days (stock ÷ pro-rata)", "Min Days (before landing ÷ pro-rata)", "Engine Max / Min Days (looks ahead)".
+- Lots table: an engine (projection) lot can be tried with another item or vendor; ETD, port, PO-by and "too early" are worked back
+  again from the same plant date (display only; levels and pool keep the engine's lot).
+- Saved Item Plan lots no longer enter the downloaded plan Excel (`0d17904`).
+- Still data, not code: RM-00125 MECELLOSE has no Target / Critical days (Material Settings).

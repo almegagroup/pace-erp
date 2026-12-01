@@ -8,20 +8,24 @@
  */
 import { useMemo, useState } from "react";
 import ErpDenseGrid from "../../../../components/data/ErpDenseGrid.jsx";
-import { flowRows, matrixGrid, waterfallVerdict } from "./mtsWaterfall.js";
+import { flowRows, matrixGrid, waterfallLines } from "./mtsWaterfall.js";
 
 const GRID_PROPS = { cellNavigate: true, columnFilter: true, searchBar: true, stickyFirstColumn: true, fitColumnWidths: true, copyTableWithHeaders: true };
 const kg = (value) => (value === null || value === undefined ? "—" : Math.round(Number(value) || 0).toLocaleString("en-IN"));
 const days = (value) => (value === null || value === undefined ? "—" : String(Math.round(Number(value))));
 const TONE = { ok: "border-emerald-300 bg-emerald-50 text-emerald-900", warn: "border-amber-300 bg-amber-50 text-amber-900", bad: "border-rose-300 bg-rose-50 text-rose-900" };
 
-export function WaterfallVerdict({ waterfall, futureOrders }) {
-  const verdict = useMemo(() => waterfallVerdict(waterfall, futureOrders), [waterfall, futureOrders]);
+export function WaterfallVerdict({ waterfall, futureOrders, asOf }) {
+  const lines = useMemo(() => waterfallLines(waterfall, futureOrders, asOf), [waterfall, futureOrders, asOf]);
   if (!waterfall) return null;
-  return <p className={`border px-2 py-1 text-sm font-semibold ${TONE[verdict.tone]}`}>{verdict.text}</p>;
+  return (
+    <div className="grid gap-1">
+      {lines.map((line) => <p key={line.level ?? "ok"} className={`border px-2 py-1 text-sm font-semibold ${TONE[line.tone]}`}>{line.text}</p>)}
+    </div>
+  );
 }
 
-export default function MtsWaterfallPanel({ waterfall, futureOrders }) {
+export default function MtsWaterfallPanel({ waterfall, futureOrders, asOf }) {
   const [day, setDay] = useState("");
   const rows = useMemo(() => flowRows(waterfall), [waterfall]);
   const snapshotDays = useMemo(() => (waterfall?.matrix ?? []).map((s) => s.day), [waterfall]);
@@ -59,7 +63,7 @@ export default function MtsWaterfallPanel({ waterfall, futureOrders }) {
 
   return (
     <div className="grid content-start gap-3">
-      <WaterfallVerdict waterfall={waterfall} futureOrders={futureOrders} />
+      <WaterfallVerdict waterfall={waterfall} futureOrders={futureOrders} asOf={asOf} />
       <section className="grid gap-1">
         <h3 className="text-sm font-semibold text-slate-800">1. Each level — Min / Max days, cover and reserve now</h3>
         <p className="text-xs text-slate-500">Exclusive use first, then each group from narrow to broad. A level takes from the pool only when it falls to its own Min.</p>

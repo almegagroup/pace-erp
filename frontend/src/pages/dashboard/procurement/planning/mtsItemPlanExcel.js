@@ -76,8 +76,8 @@ export function buildItemPlanWorkbook(ExcelJS, input) {
   preamble(lots, { ...input, title: [["Lots", "Every Quantity to Dispatch: engine, yours, and existing CSN / PO brought to a date"]] });
   const labels = (input.levelModel?.blocks ?? []).map((b) => b.label);
   addTable(lots,
-    ["Source", "ETA to Plant", "Import ETD", "ETA to Port", `Quantity to Dispatch${uom}`, `Pro-rata${uom}`, "Max Days", "Min Days", "Material", "Vendor", "PO / CSN", ...labels.map((l) => `${l} (before → after)`), "Pool (before → after)"],
-    (input.lotRows ?? []).map((r) => [r.source, r.plant_eta, r.import_etd ?? "", r.port_eta ?? "", r.qty, r.pro_rata, r.max_days, r.min_days, r.material ?? "", r.vendor ?? "", r.po_csn ?? "",
+    ["Source", "ETA to Plant", "Import ETD", "ETA to Port", `Quantity to Dispatch${uom}`, `Pro-rata${uom}`, "Max Days", "Min Days", "Material", "Vendor", "PO / CSN", "PO by", "Check", ...labels.map((l) => `${l} (before → after)`), "Pool (before → after)"],
+    (input.lotRows ?? []).map((r) => [r.source, r.plant_eta, r.import_etd ?? "", r.port_eta ?? "", r.qty, r.pro_rata, r.max_days, r.min_days, r.material ?? "", r.vendor ?? "", r.po_csn ?? "", r.po_by ?? "", [r.too_early ? "Too early for this vendor" : "", r.note ?? ""].filter(Boolean).join(" · "),
       ...labels.map((l) => arrow(r.levels.find((h) => h.label === l))), arrow(r.pool)]),
     new Set([4, 5]));
   return wb;

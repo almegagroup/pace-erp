@@ -44,3 +44,24 @@ test("no typed lots: only the engine's lots; no level data: rows still render wi
   assert.deepEqual(rows[0].levels, []);
   assert.equal(rows[0].pool, null);
 });
+
+test("an engine (projection) lot: pick another item or vendor and its ETD / port / PO-by and flags are worked back again from the same plant date", () => {
+  const plan2 = {
+    ...plan,
+    prediction: [{ source: "ENGINE", material_id: "m", material: "A", supplier: "Shandong", vendor_id: "v", date: "2026-12-03", qty: 2000, import_etd: "2026-11-08", port_eta: "2026-11-27" }],
+    vendor_choices: [
+      { material_id: "m", material_label: "A", port_to_plant_days: 6, options: [
+        { vendor_id: "v", vendor_label: "Shandong", lead_time_days: 25, booking_time_days: 9, earliest_plant_eta: "2026-12-01", moq_qty: 0, order_multiple_qty: 0 },
+        { vendor_id: "v2", vendor_label: "Nouryon", lead_time_days: 40, booking_time_days: 5, earliest_plant_eta: "2027-01-10", moq_qty: 0, order_multiple_qty: 0 }] },
+      { material_id: "m2", material_label: "B", port_to_plant_days: null, options: [{ vendor_id: "w", vendor_label: "Local", lead_time_days: 7, booking_time_days: 0, earliest_plant_eta: "2026-12-08", moq_qty: 0, order_multiple_qty: 0 }] },
+    ],
+  };
+  const base = lotsTableRows({ plan: plan2, materialId: "m", materialLabel: "A", typedLots: {}, choices: {}, sheetGrid, model, picks: {} })[0];
+  assert.deepEqual([base.vendor, base.import_etd, base.po_by, base.too_early, base.pick_material_id, base.pick_vendor_id], ["Shandong", "2026-11-08", "2026-10-30", false, "m", "v"]);
+  const slow = lotsTableRows({ plan: plan2, materialId: "m", materialLabel: "A", typedLots: {}, choices: {}, sheetGrid, model, picks: { [base.key]: { materialId: "m", vendorId: "v2" } } })[0];
+  assert.deepEqual([slow.vendor, slow.import_etd, slow.port_eta, slow.po_by, slow.too_early], ["Nouryon", "2026-10-24", "2026-11-27", "2026-10-19", true]);
+  const other = lotsTableRows({ plan: plan2, materialId: "m", materialLabel: "A", typedLots: {}, choices: {}, sheetGrid, model, picks: { [base.key]: { materialId: "m2", vendorId: "w" } } })[0];
+  assert.deepEqual([other.material, other.vendor, other.import_etd, other.port_eta, other.too_early, other.note], ["B", "Local", "2026-11-26", null, true, "no history for port → plant days"]);
+  assert.deepEqual(other.material_options.map((o) => o.id), ["m", "m2"]);
+  assert.deepEqual(other.vendor_options.map((o) => o.id), ["w"]);
+});
