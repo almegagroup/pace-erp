@@ -27,7 +27,8 @@ import MtsItemPlanLevelGrid from "./MtsItemPlanLevelGrid.jsx";
 import { levelGridRows, levelGridSpec } from "./mtsLevelGrid.js";
 import MtsItemPlanLotDetail from "./MtsItemPlanLotDetail.jsx";
 import MtsItemPlanLotsTable from "./MtsItemPlanLotsTable.jsx";
-import { levelBlocks } from "./mtsLevelBlocks.js";
+import { levelBlocks, openingPoolByMaterial } from "./mtsLevelBlocks.js";
+import MtsItemPlanLotDistribution from "./MtsItemPlanLotDistribution.jsx";
 import { lotsTableRows } from "./mtsLotsTable.js";
 import { csnOptions } from "./mtsLotLegs.js";
 import { makeDisplayUnits, orderQtyText, qtyInDisplayUnit } from "./mtsOrderUnit.js";
@@ -306,7 +307,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
     [view, plan, typedLots, plannedByDay, csnMoves],
   );
   const levelModel = useMemo(
-    () => levelBlocks({ levelsDaily: plan?.levels_daily, events: plan?.waterfall?.events, typedLots, plannedByDay, materialLabel: memberName.get(materialId) ?? null, extraLots: csnExtraLots }),
+    () => levelBlocks({ levelsDaily: plan?.levels_daily, events: plan?.waterfall?.events, typedLots, plannedByDay, materialLabel: memberName.get(materialId) ?? null, extraLots: csnExtraLots, openingByMaterial: openingPoolByMaterial(plan?.waterfall) }),
     [plan, typedLots, plannedByDay, memberName, materialId, csnExtraLots],
   );
   const lotRows = useMemo(
@@ -707,7 +708,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
         dayColumns: gridColumns.map((c) => ({ key: c.key, label: c.label })),
         dayRows: sheetGrid,
         getDayCell: (row, column) => gridColumns.find((c) => c.key === column.key)?.copyValue?.(row) ?? row[column.key] ?? "",
-        levelModel, lotRows, unitLabel: uom, levelGrid: plan?.family?.is_family ? { rows: levelGridData, spec: levelGridCols } : null,
+        levelModel, lotRows, distribution: levelModel.distribution, unitLabel: uom, levelGrid: plan?.family?.is_family ? { rows: levelGridData, spec: levelGridCols } : null,
         unsaved: Object.keys(typedLots).length > 0 || csnMoves.length > 0 || Boolean(preview),
         approximate: levelModel.approximate,
       });
@@ -831,6 +832,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
               />
             ) : null}
             <MtsItemPlanLotDetail plan={plan} materialId={materialId} typedLots={typedLots} choices={lotChoices} onChoose={chooseLotSource} unitLabel={uom} />
+            {plan.family.is_family ? <MtsItemPlanLotDistribution distribution={levelModel.distribution} levelLabels={levelModel.blocks.map((b) => b.label)} unitLabel={uom} approximate={levelModel.approximate} /> : null}
             <MtsItemPlanLotsTable rows={lotRows} levelLabels={levelModel.blocks.map((b) => b.label)} unitLabel={uom} approximate={levelModel.approximate || Object.keys(typedLots).length > 0} />
             <section className="grid content-start gap-1">
               <h3 className="text-sm font-semibold text-slate-800">Day by day {plan.family.is_family ? "(whole family)" : ""} — click a date for each member{preview ? <span className="ml-2 text-indigo-700">(PREVIEW)</span> : null}</h3>

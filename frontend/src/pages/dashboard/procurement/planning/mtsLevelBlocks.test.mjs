@@ -60,3 +60,26 @@ test("each level row carries the level's own Min and Max in days and KG (days ×
   assert.deepEqual([rows[0].at_min, rows[1].at_min, rows[2].at_min], [false, true, true], "90 > 20; 15 <= Min 20; 5 <= Min 10 (only one day left in the horizon)");
   assert.equal(rows[2].min_kg, 10, "only the days that exist in the horizon are counted (3 days here, so Max 4 d = 30)");
 });
+
+import { openingPoolByMaterial } from "./mtsLevelBlocks.js";
+
+test("a top-up names the lot it came from, and the distribution lists every lot with what each level took", () => {
+  const events = [
+    { day: "2026-12-01", kind: "OPENING_RESERVE", level: "Exclusive — A", qty: 90, wanted: 90, shortfall: 0, pool_before: 150, by_material: [{ material: "A", qty: 90 }] },
+    { day: "2026-12-02", kind: "RECEIPT", level: "Pool", material: "A", qty: 700, references: ["PO X/1 · CSN 111"] },
+    { day: "2026-12-03", kind: "TOP_UP", level: "G", qty: 100, wanted: 100, shortfall: 0, pool_before: 760, by_material: [{ material: "A", qty: 100 }] },
+  ];
+  const out = levelBlocks({ levelsDaily, events, typedLots: {}, plannedByDay: {}, materialLabel: "A", openingByMaterial: { A: 150 } });
+  assert.match(out.pool[2].gave, /G \+100 ← .*Stock before the plan \(A\) 60.*PO X\/1 · CSN 111 40/);
+  const csn = out.distribution.lots.find((l) => l.label === "PO X/1 · CSN 111");
+  assert.deepEqual([csn.qty, csn.drawn, csn.remaining, csn.byLevel], [700, 40, 660, { G: 40 }]);
+});
+
+test("the stock before the plan per material is what the first snapshot's pool holds plus what the opening reserve took", () => {
+  const waterfall = {
+    matrix: [{ day: "2026-12-01", pool: [{ material: "A", qty: 60 }], levels: [] }],
+    events: [{ day: "2026-12-01", kind: "OPENING_RESERVE", by_material: [{ material: "A", qty: 90 }, { material: "B", qty: 10 }] }],
+  };
+  assert.deepEqual(openingPoolByMaterial(waterfall), { A: 150, B: 10 });
+  assert.deepEqual(openingPoolByMaterial(null), {});
+});

@@ -88,3 +88,13 @@ test("the first-day opening reserve is the level's opening, not a receipt: no ne
   assert.deepEqual([first.lot, first.opening, first.closing, first.min_stock, first.min_days], [0, 40, 30, 30, 3]);
   assert.ok(out.levels[0].rows.every((r) => !Object.is(r.opening, -0) && !Object.is(r.min_stock, -0)));
 });
+
+test("every draw from the pool is reported with its day, level, material and KG (the engine's own top-ups split by material, and what comes from the user's lots)", () => {
+  const events = [
+    { day: "2026-12-02", level: "N", kind: "TOP_UP", qty: 40, wanted: 40, shortfall: 0, pool_before: 500, by_material: [{ material: "A", qty: 30 }, { material: "B", qty: 10 }] },
+    { day: "2026-12-03", level: "B", kind: "TOP_UP", qty: 0, wanted: 100, shortfall: 100, pool_before: 0, by_material: [] },
+  ];
+  const out = simulateLevels({ levels: mk([90, 130, 120, 110], [190, 180, 270, 260]), pool: basePool.map((p, i) => ({ ...p, qty: i === 0 ? 500 : 460 })), events, lots: [{ day: "2026-12-03", qty: 70, material: "A" }] });
+  assert.deepEqual(out.draws.filter((d) => d.day === "2026-12-02").map((d) => [d.level, d.material, d.qty]), [["N", "A", 30], ["N", "B", 10]]);
+  assert.deepEqual(out.draws.filter((d) => d.day === "2026-12-03").map((d) => [d.level, d.material, d.qty]), [["B", "A", 70]], "the user's 70 KG of A fills part of B's 100 shortfall");
+});

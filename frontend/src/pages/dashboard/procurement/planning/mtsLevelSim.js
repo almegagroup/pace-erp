@@ -57,6 +57,7 @@ export function simulateLevels({ levels, pool, events, lots }) {
   const eligibleExtra = (level) => [...extraByMat].filter(([m]) => eligible(level, m === "*" ? null : m)).reduce((a, [, v]) => a + v, 0);
   // Take `qty` KG of the eligible extra, the most restricted material first (it cannot go anywhere else).
   const takeExtra = (level, qty) => {
+    const taken = [];
     let left = qty;
     const mats = [...extraByMat.keys()].filter((m) => eligible(level, m === "*" ? null : m)).sort((a, b) => restrictedness(a === "*" ? null : a) - restrictedness(b === "*" ? null : b));
     for (const m of mats) {
@@ -64,8 +65,11 @@ export function simulateLevels({ levels, pool, events, lots }) {
       const take = Math.min(left, extraByMat.get(m));
       extraByMat.set(m, extraByMat.get(m) - take);
       left -= take;
+      if (take > EPS) taken.push({ material: m === "*" ? null : m, qty: take });
     }
+    return taken;
   };
+  const draws = [];
 
   for (const day of days) {
     const baselineEnd = pool.find((p) => p.day === day)?.qty ?? 0;
@@ -85,7 +89,14 @@ export function simulateLevels({ levels, pool, events, lots }) {
         const give = Math.max(0, Math.min(wanted, baseLeft + eligibleExtra(level)));
         const fromBase = Math.min(give, baseLeft);
         baseLeft -= fromBase;
-        takeExtra(level, give - fromBase);
+        // The engine's own part of the draw keeps the engine's split by material; the part from the user's lots carries that lot's material.
+        const split = (Array.isArray(e.by_material) ? e.by_material : []).filter((m) => m.qty > EPS);
+        const splitTotal = split.reduce((sum, m) => sum + m.qty, 0);
+        if (fromBase > EPS) {
+          if (splitTotal > EPS) for (const m of split) draws.push({ day, level: e.level, material: m.material, qty: round((m.qty / splitTotal) * fromBase) });
+          else draws.push({ day, level: e.level, material: null, qty: round(fromBase) });
+        }
+        for (const t of takeExtra(level, give - fromBase)) draws.push({ day, level: e.level, material: t.material, qty: round(t.qty) });
         baseDelta += (Number(e.qty) || 0) - fromBase;
         const change = give - (Number(e.qty) || 0);
         if (Math.abs(change) > EPS) delta.set(e.level, delta.get(e.level) + change);
@@ -110,7 +121,8 @@ export function simulateLevels({ levels, pool, events, lots }) {
       if (give <= 0.5) continue;
       const fromBase = Math.min(give, baseAvail);
       baseDelta -= fromBase;
-      takeExtra(l, give - fromBase);
+      if (fromBase > EPS) draws.push({ day, level: l.label, material: null, qty: round(fromBase) });
+      for (const t of takeExtra(l, give - fromBase)) draws.push({ day, level: l.label, material: t.material, qty: round(t.qty) });
       delta.set(l.label, delta.get(l.label) + give);
       lotOf.get(l.label).set(day, (lotOf.get(l.label).get(day) ?? 0) + give);
     }
@@ -149,5 +161,5 @@ export function simulateLevels({ levels, pool, events, lots }) {
     }
     return { label: l.label, rows };
   });
-  return { levels: out, pool: poolRows, note };
+  return { levels: out, pool: poolRows, note, draws };
 }

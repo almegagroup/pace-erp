@@ -63,6 +63,15 @@ export function buildItemPlanWorkbook(ExcelJS, input) {
     addTable(sheet, ["Date", `Pool before${uom}`, `Pool after${uom}`], input.levelModel.pool.map((p) => [p.day, p.before, p.after]), new Set([1, 2]));
   }
 
+  if (input.distribution?.lots?.length) {
+    const labels = (input.levelModel?.blocks ?? []).map((b) => b.label);
+    const sheet = wb.addWorksheet(sheetName("Lot distribution", used));
+    preamble(sheet, { ...input, title: [["Lot distribution", "Which lot fed which level (FEFO attribution of the draws; the engine's own rule)"]] });
+    addTable(sheet, ["Lot", "Landed", "Material", `Qty${uom}`, ...labels.map((l) => `${l} took${uom}`), `Not drawn yet${uom}`, "Drawn on"],
+      input.distribution.lots.map((l) => [l.label, l.day ?? "before the plan", l.material ?? "", l.qty, ...labels.map((label) => l.byLevel[label] ?? 0), l.remaining, [...l.dates].sort().join(", ")]),
+      new Set([3, ...labels.map((_, i) => 4 + i), 4 + labels.length]));
+  }
+
   const lots = wb.addWorksheet(sheetName("Lots", used));
   preamble(lots, { ...input, title: [["Lots", "Every Quantity to Dispatch: engine, yours, and existing CSN / PO brought to a date"]] });
   const labels = (input.levelModel?.blocks ?? []).map((b) => b.label);

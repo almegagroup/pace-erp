@@ -56,3 +56,13 @@ test("the one wide Family table is a sheet of its own, with the same columns and
   assert.ok(rows.some((r) => r.join("|") === "Date|Pool before → after"));
   assert.ok(rows.some((r) => r.join("|") === "2026-12-02|500 → 460"));
 });
+
+test("the Lot distribution is a sheet too: each lot with what every level took and what is left", async () => {
+  const distribution = { lots: [{ key: "r1", label: "CSN 111", day: "2026-12-10", material: "A", qty: 100, remaining: 40, byLevel: { "Exclusive — A": 60 }, dates: ["2026-12-13", "2026-12-12"] }], attributions: [], unattributed: 0 };
+  const wb = buildItemPlanWorkbook(ExcelJS, { ...input, distribution });
+  const sheet = wb.getWorksheet("Lot distribution");
+  assert.ok(sheet);
+  const rows = []; sheet.eachRow((r) => rows.push(r.values.slice(1).map((v) => String(v ?? ""))));
+  const lot = rows.find((r) => r[0] === "CSN 111");
+  assert.deepEqual(lot.slice(0, 8), ["CSN 111", "2026-12-10", "A", "100", "60", "0", "40", "2026-12-12, 2026-12-13"]);
+});
