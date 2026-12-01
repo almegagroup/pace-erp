@@ -115,3 +115,17 @@ group only, zero demand):
 - One receipt removed (MHEC-like): equal.
 - Rules added after the first parity run: a level waiting below its Min takes the pool the day stock lands; a lot of a material
   serves only the levels that material belongs to; a touched level runs forward on its own demand.
+
+## Amendment 2026-12-01 — one wide table, lot distribution (owner)
+Owner's decisions after the first deployed version (replaces the stacked level blocks and the "typing stays in the family table" ruling):
+1. One wide table: Date | ETA to Plant qty | Quantity to Dispatch (typed here) | then each level (Exclusive, each Group) as its own column group |
+   Pool | PO / CSN | Qty | Supplier | Status | Note. Done in `a5011f2`.
+2. Each level's own **Min and Max appear as separate columns** (days and KG: Min days × the level's coming daily use, Max likewise) with a
+   "at / below Min" flag — not only in a header. Not done yet.
+3. Every **top-up from the pool** is shown on its date in the level's Received / top-up column, with the pool before → after, the
+   engine's own dates for the engine's top-ups, and **which lot** it came from ("+40 ← CSN 111"). The source part is not done yet.
+4. A separate **Lot distribution table** (option 3 = this plus the "← lot" notes): one row per lot (CSN / PO, engine lot, your lot):
+   date landed, qty, what each level took (KG), what the Pool still holds of it, the dates it was drawn. CSN / PO and engine lots use
+   the engine's own `allocation_rows` (exact); your typed lots use an instant FEFO attribution in the browser (approximate, labelled).
+5. Every edit of Quantity to Dispatch (add, change, remove, negative) recalculates the whole table at once in the browser. It never calls
+   the engine, never saves, and never changes the engine's data or calculation; "Preview changes" is the only engine call.
