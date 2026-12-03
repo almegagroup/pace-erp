@@ -511,10 +511,17 @@ async function loadStockAndConsumption(companyId: string, cmStart: string, asOf:
     .schema("erp_inventory").from("stock_ledger")
     .select("material_id, storage_location_id, stock_type_code, direction, quantity, movement_type_code")
     .eq("company_id", companyId).eq("posting_date", asOf).in("movement_type_code", ["P321", "P322"]).in("material_id", chunk));
+  // Only stock already in QI at the start of the day can shift to usable today; a GR posted today is its own arrival event.
+  const qiOpening = new Map<string, number>();
+  for (const row of rows) {
+    if (text(row.stock_type_code) !== "QUALITY_INSPECTION") continue;
+    const pair = `${text(row.material_id)}|${text(row.storage_location_id)}`;
+    qiOpening.set(pair, (qiOpening.get(pair) ?? 0) + Number(row.closing ?? 0));
+  }
   stock.push(...sameDayStockTypeShift(todayLegs.map((row) => ({
     material_id: text(row.material_id), storage_location_id: text(row.storage_location_id), stock_type_code: text(row.stock_type_code),
     direction: text(row.direction), qty: Number(row.quantity ?? 0),
-  }))));
+  })), qiOpening));
   for (const row of rows) {
     const materialId = text(row.material_id);
     const closing = Number(row.closing ?? 0);

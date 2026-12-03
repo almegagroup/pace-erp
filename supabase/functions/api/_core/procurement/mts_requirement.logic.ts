@@ -999,7 +999,17 @@ export type SameDayStockLeg = { material_id: string; storage_location_id: string
  * tomorrow: otherwise stock that is already usable shows as short. Consumption posted today is NOT added (today's use is
  * planned from demand, counting it twice would double-cut). Returns delta rows to append to the stock rows.
  */
-export function sameDayStockTypeShift(legs: readonly SameDayStockLeg[]): StockRow[] {
+export function sameDayStockTypeShift(
+  legs: readonly SameDayStockLeg[],
+  /**
+   * Quality-inspection balance at the START of as-of day, per "material|location" (the ledger closing of the day before).
+   * Only stock that was already in QI at the start of the day can shift to usable here. A GR posted today is counted as
+   * an arrival event on today's date; if its same-day QA release were also shifted, that quantity would be counted twice
+   * (found live 2026-12-01, CMP005 Gabrosa: 10 MT GR posted + released today showed 10 MT in opening AND as an arrival).
+   * Omit to keep the uncapped behaviour.
+   */
+  qiOpeningByMaterialLocation?: ReadonlyMap<string, number>,
+): StockRow[] {
   const acc = new Map<string, StockRow>();
   for (const leg of legs) {
     const sign = String(leg.direction).toUpperCase() === "IN" ? 1 : -1;
@@ -1007,6 +1017,19 @@ export function sameDayStockTypeShift(legs: readonly SameDayStockLeg[]): StockRo
     const row = acc.get(key) ?? { material_id: leg.material_id, storage_location_id: leg.storage_location_id, stock_type_code: leg.stock_type_code, qty: 0 };
     row.qty += sign * Number(leg.qty);
     acc.set(key, row);
+  }
+  if (qiOpeningByMaterialLocation) {
+    const factorByPair = new Map<string, number>();
+    for (const row of acc.values()) {
+      if (row.stock_type_code !== "QUALITY_INSPECTION" || row.qty >= 0) continue;
+      const pair = `${row.material_id}|${row.storage_location_id}`;
+      const available = Math.max(0, qiOpeningByMaterialLocation.get(pair) ?? 0);
+      factorByPair.set(pair, Math.min(1, available / -row.qty));
+    }
+    for (const row of acc.values()) {
+      const factor = factorByPair.get(`${row.material_id}|${row.storage_location_id}`);
+      if (factor !== undefined && factor < 1) row.qty *= factor;
+    }
   }
   return [...acc.values()].filter((row) => Math.abs(row.qty) > 0.0000001);
 }
