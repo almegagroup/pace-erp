@@ -230,6 +230,27 @@ const recordedText = (rec, fallbackPlant, today = null) => {
 
 // Family tabs (owner 2026-11-18): the same day table and Prediction as the Stand-alone tabs and the old rolling-plan file (the engine's own Opening /
 // Pro-rata / Closing / Max Days / Min Days per date), preceded by ONE small table: what each level holds today.
+/**
+ * Owner 2026-12-03: stock a GRN has already put into QA is not counted by the plan, but it is never silent: every open QA lot with its QA /
+ * GRN / PO / CSN numbers, the quantity still in QA, since when, and the days of cover it adds if it passes; then the total.
+ */
+function writeQaLots(sheet, b) {
+  const lots = b.qa_lots ?? [];
+  if (!lots.length) return;
+  const u = b.uom ?? "";
+  const head = sheet.addRow(["IN QA — NOT COUNTED in the plan"]);
+  head.getCell(1).font = { bold: true, color: { argb: AMBER } };
+  styleHeader(sheet.addRow(["QA no.", "GRN", "PO", "CSN", "Material", `Qty (${u})`, "In QA", "If it passes"]));
+  for (const l of lots) {
+    const row = sheet.addRow([l.qa_number, `${l.grn_number ?? "—"}${l.grn_date ? ` (${l.grn_date})` : ""}`, l.po_number ?? "—", l.csn_number ?? "—", l.material, `${qty(l.qty)} ${l.uom ?? u}`.trim(),
+      l.in_qa_since ? `since ${l.in_qa_since}${l.age_days !== null && l.age_days !== undefined ? ` (${l.age_days} d)` : ""}` : "—", l.days_added !== null && l.days_added !== undefined ? `+${days(l.days_added)} d` : "—"]);
+    row.eachCell((cell) => { cell.border = BORDER; });
+  }
+  const total = lots.reduce((sum, l) => sum + Number(l.qty || 0), 0);
+  const note = sheet.addRow([`${qty(total)} ${u} in QA. ${b.qa_extra_days !== null && b.qa_extra_days !== undefined ? `If it all passes, the cover grows by about ${days(b.qa_extra_days)} d.` : "Cover effect not shown: no planned use."}${b.first_shortage_day ? ` The shortage from ${b.first_shortage_day} may be a QA delay, not a missing order: chase QA before ordering.` : ""}`]);
+  note.getCell(1).font = { bold: true };
+}
+
 function writeFamilyToday(sheet, b) {
   const u = b.uom ?? "";
   const sections = b.level_sections ?? [];
@@ -247,7 +268,8 @@ function writeFamilyToday(sheet, b) {
   }
   const pool = sheet.addRow(["EXCESS POOL (no level needs it yet)", "", matLines(b.excess_after)]);
   pool.eachCell((cell) => { cell.border = BORDER; cell.alignment = { vertical: "top", wrapText: true }; cell.font = { bold: true }; });
-  if ((b.qa_stock ?? []).length) {
+  if ((b.qa_lots ?? []).length) writeQaLots(sheet, b);
+  else if ((b.qa_stock ?? []).length) {
     const qaTotal = b.qa_stock.reduce((sum, x) => sum + x.qty, 0);
     const qa = sheet.addRow(["IN QA today (not counted)", "", matLines(b.qa_stock), "", "", b.qa_extra_days !== null && b.qa_extra_days !== undefined ? `If all ${qty(qaTotal)} ${u} passes QA, the family's cover grows by about ${days(b.qa_extra_days)} d.${b.first_shortage_day ? ` The shortage from ${b.first_shortage_day} may be a QA delay, not a missing order: chase QA before ordering.` : ""}` : "Cover effect not shown: no planned use."]);
     qa.eachCell((cell) => { cell.border = BORDER; cell.alignment = { vertical: "top", wrapText: true }; });
@@ -315,6 +337,7 @@ function writeBlocks(sheet, companies, kind, { filter = () => true, sections = f
       const failed = sheet.addRow([`SELF-CHECK FAILED (${b.self_check.length}): ${b.self_check.slice(0, 3).join(" · ")}`]);
       failed.getCell(1).font = { bold: true, color: { argb: RED } };
     }
+    if (!b.is_family) writeQaLots(sheet, b);
     // Owner 2026-11-17: a stand-alone item already below its Min today says so (same wording as a family level) and names the shipment on the road.
     if (!b.is_family) {
       const first = (b.rows ?? [])[0];

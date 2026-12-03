@@ -66,3 +66,13 @@ test("the Lot distribution is a sheet too: each lot with what every level took a
   const lot = rows.find((r) => r[0] === "CSN 111");
   assert.deepEqual(lot.slice(0, 8), ["CSN 111", "2026-12-10", "A", "100", "60", "0", "40", "2026-12-12, 2026-12-13"]);
 });
+
+test("the Item Plan Excel lists the QA lots too: numbers, quantity and the days they would add", async () => {
+  const qaLots = { rows: [{ key: "k", material: "RM-00083 GABROSA M700", uom: "KG", qa_number: "5000001900", grn: "2000001932 (2026-12-01)", po: "ASCP2627-0096", csn: "3000000555", qty: 2000, in_qa: "since 2026-12-01 (2 d)", days: "+3 d" }], total_qty: 2000, summary: "2,000 KG in QA — not counted. If it all passes, the cover grows by about 3 d." };
+  const wb = buildItemPlanWorkbook(ExcelJS, { ...input, qaLots });
+  const sheet = wb.getWorksheet("In QA");
+  assert.ok(sheet, "sheet exists");
+  const rows = []; sheet.eachRow((r) => rows.push(r.values.slice(1).map((v) => String(v ?? ""))));
+  assert.ok(rows.some((r) => r.join("|").includes("2,000 KG in QA — not counted")));
+  assert.ok(rows.some((r) => r.join("|") === "5000001900|2000001932 (2026-12-01)|ASCP2627-0096|3000000555|RM-00083 GABROSA M700|2000|since 2026-12-01 (2 d)|+3 d"));
+});

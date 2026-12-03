@@ -72,6 +72,13 @@ export function buildItemPlanWorkbook(ExcelJS, input) {
       new Set([3, ...labels.map((_, i) => 4 + i), 4 + labels.length]));
   }
 
+  if (input.qaLots?.rows?.length) {
+    const sheet = wb.addWorksheet(sheetName("In QA", used));
+    preamble(sheet, { ...input, title: [["In QA — NOT COUNTED in the plan", input.qaLots.summary]] });
+    addTable(sheet, ["QA no.", "GRN", "PO", "CSN", "Material", `Qty${uom}`, "In QA", "If it passes (days of cover)"],
+      input.qaLots.rows.map((r) => [r.qa_number, r.grn, r.po, r.csn, r.material, r.qty, r.in_qa, r.days]), new Set([5]));
+  }
+
   const lots = wb.addWorksheet(sheetName("Lots", used));
   preamble(lots, { ...input, title: [["Lots", "Every Quantity to Dispatch: engine, yours, and existing CSN / PO brought to a date"]] });
   const labels = (input.levelModel?.blocks ?? []).map((b) => b.label);

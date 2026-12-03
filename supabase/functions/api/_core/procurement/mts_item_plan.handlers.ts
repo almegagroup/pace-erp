@@ -39,6 +39,8 @@ import {
 } from "./mts_requirement.handlers.ts";
 import { buildWaterfallView } from "./mts_waterfall_view.ts";
 import { buildLevelsDaily } from "./mts_item_plan_levels.logic.ts";
+import { loadQaLots } from "./mts_qa_lots.handlers.ts";
+import { coverDaysFromQa } from "./mts_qa_lots.logic.ts";
 import { planFamily } from "./mts_family_planner.logic.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -407,6 +409,9 @@ export async function buildItemPlan(
     const selectedCritical = rowById.get(materialId)?.policy?.critical_cov_days ?? null;
     const metrics = planMetrics(grid, selectedTarget, unitCosts.length ? Math.min(...unitCosts) : null, selectedCritical);
 
+    const qaLots = await loadQaLots(companyId, memberIds, reqData.materials, calendar.asOf);
+    const activeUse = grid.map((g) => g.use).filter((u) => u > 0.000001);
+    const qaDailyUse = activeUse.length ? activeUse.reduce((a, u) => a + u, 0) / activeUse.length : 0;
     // A label must say whether the month actually has a PO21 line.  A missing
     // month is zero demand by owner rule; it is never silently renamed PLAN or
     // turned into a forecast.
@@ -427,6 +432,14 @@ export async function buildItemPlan(
       // Owner 2026-10-28 (docs/mts-planning/PO22-WATERFALL-OWNER-METHOD-2026-10-28.md §13): the waterfall as the user reads it.
       // Owner 2026-11-30: each level's day-by-day record (the engine's own `level_days` of THIS family, same inputs as the shown plan)
       // and its own demand series, for the Item Plan's level blocks. Read-only: no planning rule is changed or re-implemented here.
+      // Owner 2026-12-03: stock a GRN has put into QA is not counted, but it is listed with its QA / GRN / PO / CSN numbers and the days of
+      // cover it would add if it passed (quantity ÷ the family's average daily use over its demand days).
+      qa_lots: qaLots.map((l) => ({
+        material: `${codeOf(l.material_id) ?? ""} ${nameOf(l.material_id)}`.trim(), uom: uomOf(l.material_id), qty: l.qty_base,
+        qa_number: l.qa_number, grn_number: l.grn_number, grn_date: l.grn_date, in_qa_since: l.in_qa_since, age_days: l.age_days,
+        po_number: l.po_number, csn_number: l.csn_number, days_added: coverDaysFromQa(l.qty_base, qaDailyUse),
+      })),
+      qa_total_days: coverDaysFromQa(qaLots.reduce((sum, l) => sum + l.qty_base, 0), qaDailyUse),
       levels_daily: (() => {
         try {
           const familyInput = familyInputFor(materialId);

@@ -23,6 +23,8 @@ import { memberMattersForGaps } from "./mts_planning.logic.ts";
 import { fail, handleError, type ReqHandlerContext, requireRequirementViewAccess, todayInIndia } from "./mts_requirement.handlers.ts";
 import { addDaysToIso, daysBetweenIso } from "./mts_level_cover.logic.ts";
 import { buildWaterfallView } from "./mts_waterfall_view.ts";
+import { loadQaLots } from "./mts_qa_lots.handlers.ts";
+import { coverDaysFromQa } from "./mts_qa_lots.logic.ts";
 
 type JsonRecord = Record<string, unknown>;
 const text = (value: unknown) => String(value ?? "").trim();
@@ -93,6 +95,8 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
       ? { qty: inOrderUnit(qtyBase ?? null, orderUnit), uom: orderUnit.order_uom_code, per: orderUnit.base_per_order_unit }
       : { qty: dq(id, qtyBase), uom: uomOf(id), per: unitOf(id)?.base_per_unit ?? 1 });
     const rowById = new Map(reqData.output.rows.map((r) => [r.material_id, r]));
+    // Owner 2026-12-03: stock a GRN has put into QA is not counted, but each QA lot is listed with its QA / GRN / PO / CSN numbers.
+    const qaLots = await loadQaLots(companyId, [...rowById.keys()], reqData.materials, calendar.asOf);
     const days = dayRange(calendar.asOf, calendar.horizonEnd);
 
     // Supplier of a PO / CSN arrival, port → plant days, group labels — one bulk round.
@@ -612,6 +616,13 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
       const refillWhy = !refillChoice ? null
         : refillChoice.scores.length === 0 ? "no item of this family sits in two levels, so all methods give the same plan"
         : `chosen by the system: ${refillChoice.scores.map((x) => `${refillLabel[x.method]} → ${x.days_below_min} level-days below Min, buys ${Math.round(x.buy_qty).toLocaleString("en-US")}`).join(" · ")}`;
+      // The family's average daily use over its demand days: the basis for "if it passes QA the cover grows by N days".
+      const familyDailyUse = () => {
+        const byDay = new Map<string, number>();
+        for (const r of memberRows) byDay.set(r.day, (byDay.get(r.day) ?? 0) + Number(r.demand_qty_base ?? 0));
+        const active = [...byDay.values()].filter((v) => v > 0.000001);
+        return active.length > 0 ? active.reduce((a, v) => a + v, 0) / active.length : 0;
+      };
       // Owner 2026-11-30: the Prediction / projection table also shows the day's pro-rata (daily use) on the lot's date.
       const sectionsShown = sections ? {
         ...sections,
@@ -655,12 +666,14 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
         qa_stock: memberIds.map((m) => ({ material: nameOf(m), uom: uomOf(m) ?? "", qty: dq(m, Number((rowById.get(m) as { stock?: { quality_inspection?: number } } | undefined)?.stock?.quality_inspection ?? 0)) ?? 0 })).filter((x) => x.qty > 0.5),
         qa_extra_days: (() => {
           const qaBase = memberIds.reduce((sum, m) => sum + Number((rowById.get(m) as { stock?: { quality_inspection?: number } } | undefined)?.stock?.quality_inspection ?? 0), 0);
-          const byDay = new Map<string, number>();
-          for (const r of memberRows) byDay.set(r.day, (byDay.get(r.day) ?? 0) + Number(r.demand_qty_base ?? 0));
-          const active = [...byDay.values()].filter((v) => v > 0.000001);
-          const daily = active.length > 0 ? active.reduce((a, v) => a + v, 0) / active.length : 0;
-          return qaBase > 0.5 && daily > 0.000001 ? Math.floor(qaBase / daily + 1e-9) : null;
+          return coverDaysFromQa(qaBase, familyDailyUse());
         })(),
+        // Each QA lot of this family: what is in QA, from which GRN / PO / CSN, since when, and the days of cover it adds if it passes.
+        qa_lots: qaLots.filter((l) => memberSet.has(l.material_id)).map((l) => ({
+          material: nameOf(l.material_id), uom: uomOf(l.material_id) ?? "", qty: dq(l.material_id, l.qty_base) ?? l.qty_base,
+          qa_number: l.qa_number, grn_number: l.grn_number, grn_date: l.grn_date, in_qa_since: l.in_qa_since, age_days: l.age_days,
+          po_number: l.po_number, csn_number: l.csn_number, days_added: coverDaysFromQa(l.qty_base, familyDailyUse()),
+        })),
         first_shortage_day: grid.find((g) => g.closing < -0.000001)?.day ?? null,
         // Why the engine places no lot (owner 2026-10-21): shown on the block title line.
         gaps: memberIds.flatMap((m) => {

@@ -33,3 +33,10 @@ Status: NOTES ONLY. Nothing below is fixed yet. Owner will fix all of it togethe
   again from the same plant date (display only; levels and pool keep the engine's lot).
 - Saved Item Plan lots no longer enter the downloaded plan Excel (`0d17904`).
 - Still data, not code: RM-00125 MECELLOSE has no Target / Critical days (Material Settings).
+
+## Update 2026-12-03 — stock in QA is never silent (owner)
+Stock a GRN has put into QA is still NOT counted by the plan (correct), but every tab now lists each open QA lot: QA no., GRN, PO, CSN, material,
+quantity still in QA (document qty − decided qty), since when, and the days of cover it adds if it passes (quantity ÷ the family's average
+daily use). Stand-alone Excel tabs list it always (before, only when the item ran out), family tabs replace the one-line QA row, the Item Plan
+shows an "In QA — not counted" table and an "In QA" Excel sheet. Checked against prod: the sum of the open documents' pending quantities equals
+`stock_snapshot` QUALITY_INSPECTION for every material. Loader: `mts_qa_lots.handlers.ts`; pure: `mts_qa_lots.logic.ts`.

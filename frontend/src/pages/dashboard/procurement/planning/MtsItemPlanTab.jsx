@@ -29,6 +29,8 @@ import MtsItemPlanLotDetail from "./MtsItemPlanLotDetail.jsx";
 import MtsItemPlanLotsTable from "./MtsItemPlanLotsTable.jsx";
 import { levelBlocks, openingPoolByMaterial } from "./mtsLevelBlocks.js";
 import MtsItemPlanLotDistribution from "./MtsItemPlanLotDistribution.jsx";
+import MtsItemPlanQaLots from "./MtsItemPlanQaLots.jsx";
+import { qaLotRows } from "./mtsQaLots.js";
 import { lotsTableRows } from "./mtsLotsTable.js";
 import { csnOptions } from "./mtsLotLegs.js";
 import { makeDisplayUnits, orderQtyText, qtyInDisplayUnit } from "./mtsOrderUnit.js";
@@ -711,7 +713,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
         dayColumns: gridColumns.map((c) => ({ key: c.key, label: c.label })),
         dayRows: sheetGrid,
         getDayCell: (row, column) => gridColumns.find((c) => c.key === column.key)?.copyValue?.(row) ?? row[column.key] ?? "",
-        levelModel, lotRows, distribution: levelModel.distribution, unitLabel: uom, levelGrid: plan?.family?.is_family ? { rows: levelGridData, spec: levelGridCols } : null,
+        levelModel, lotRows, qaLots: qaLotRows(plan), distribution: levelModel.distribution, unitLabel: uom, levelGrid: plan?.family?.is_family ? { rows: levelGridData, spec: levelGridCols } : null,
         unsaved: Object.keys(typedLots).length > 0 || csnMoves.length > 0 || Boolean(preview),
         approximate: levelModel.approximate,
       });
@@ -826,6 +828,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
               </button>
             ))}
           </div>
+          <MtsItemPlanQaLots plan={plan} />
           <WaterfallVerdict waterfall={view.waterfall} futureOrders={view.future_orders} asOf={plan?.calendar?.as_of ?? asOf} />
           <div className="grid gap-2">
             {plan.family.is_family ? (

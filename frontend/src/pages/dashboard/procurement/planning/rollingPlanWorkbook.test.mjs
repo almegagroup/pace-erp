@@ -330,3 +330,27 @@ test("Prediction without a Suggested-date plan (older data) keeps the original c
   wb.getWorksheet("RM Stand-alone").eachRow((row) => row.eachCell((c) => cells.push(String(c.value ?? ""))));
   assert.ok(cells.includes("Prediction") && cells.includes("Family Max Days") && cells.includes("Family Min Days"));
 });
+
+const QA_LOTS = [
+  { material: "GABROSA M700", uom: "KG", qty: 2000, qa_number: "5000001900", grn_number: "2000001932", grn_date: "2026-12-01", in_qa_since: "2026-12-01", age_days: 2, po_number: "ASCP2627-0096", csn_number: "3000000555", days_added: 3 },
+  { material: "GABROSA M700", uom: "KG", qty: 3000, qa_number: "5000001901", grn_number: "2000001933", grn_date: "2026-12-02", in_qa_since: "2026-12-02", age_days: 1, po_number: "ASCP2627-0097", csn_number: null, days_added: 4 },
+];
+const qaCells = (wb, name) => { const cells = []; wb.getWorksheet(name).eachRow((row) => row.eachCell((c) => cells.push(String(c.value ?? "")))); return cells; };
+
+test("QA lots on a stand-alone item: always listed (not only when it runs out) with QA / GRN / PO / CSN, the quantity and the days it adds", async () => {
+  const base = company("a", "Almeha Coatings");
+  const block = { ...base.blocks[0], is_family: false, title: "Fine Sand", members: ["Fine Sand"], first_shortage_day: null, qa_lots: QA_LOTS, qa_extra_days: 7 };
+  const cells = qaCells(buildRollingPlanWorkbook({ companies: [{ ...base, blocks: [block] }], asOf: "2026-12-03" }), "RM Stand-alone");
+  assert.ok(cells.includes("IN QA — NOT COUNTED in the plan"), "the heading says it is in QA and not counted");
+  for (const needle of ["5000001900", "2000001932", "ASCP2627-0096", "3000000555", "2,000 KG", "since 2026-12-01 (2 d)", "+3 d"]) assert.ok(cells.some((c) => c.includes(needle)), `the lot line has ${needle}`);
+  assert.ok(cells.some((c) => c.includes("5,000 KG in QA") && c.includes("about 7 d")), "the total and the days if it all passes");
+  assert.ok(cells.includes("—"), "a lot with no CSN shows a dash, not a made-up number");
+});
+
+test("QA lots on a family tab: the same list replaces the one-line QA row", async () => {
+  const base = company("a", "Almeha Coatings");
+  const cells = qaCells(buildRollingPlanWorkbook({ companies: [{ ...base, blocks: [{ ...base.blocks[0], level_sections: [], level_today: [], excess_after: [], qa_stock: [{ material: "GABROSA M700", uom: "KG", qty: 5000 }], qa_lots: QA_LOTS, qa_extra_days: 7 }] }], asOf: "2026-12-03" }), "RM RDP");
+  assert.ok(cells.includes("IN QA — NOT COUNTED in the plan"));
+  assert.ok(cells.some((c) => c.includes("3000000555")) && cells.some((c) => c.includes("ASCP2627-0097")));
+  assert.ok(!cells.includes("IN QA today (not counted)"), "no second, shorter QA row");
+});
