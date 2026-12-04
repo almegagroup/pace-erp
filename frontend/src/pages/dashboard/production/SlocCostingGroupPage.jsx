@@ -222,6 +222,7 @@ export default function SlocCostingGroupPage() {
   const [reportMonths, setReportMonths] = useState(AC06_FIRST_MONTH);
   const [busy, setBusy] = useState(false);
   const [reopenReason, setReopenReason] = useState("");
+  const [reopenDialogOpen, setReopenDialogOpen] = useState(false);
   const [editPickIds, setEditPickIds] = useState([]);
   const [editEnabledIds, setEditEnabledIds] = useState([]);
 
@@ -755,6 +756,7 @@ export default function SlocCostingGroupPage() {
   }
 
   return (
+    <>
     <ErpMasterListTemplate
       eyebrow="AC06"
       title="Monthly Costing Rate Workspace"
@@ -784,22 +786,8 @@ export default function SlocCostingGroupPage() {
                 key: "reopen-month",
                 label: "Reopen Month",
                 tone: "danger",
-                disabled: busy || !companyId || !reopenReason.trim(),
-                onClick: async () => {
-                  const confirmed = await openActionConfirm({
-                    eyebrow: "AC06 Reopen Month",
-                    title: `Reopen ${month}?`,
-                    message: "Posted costing is not recalculated. Later months are not re-carried.",
-                    confirmLabel: "Reopen Month",
-                  });
-                  if (!confirmed) return;
-                  void withBusy(async () => {
-                    await reopenAc06Month({ company_id: companyId, rate_month: month, reason: reopenReason.trim() });
-                    setReopenReason("");
-                    setEditEnabledIds([]);
-                    setEditPickIds([]);
-                  });
-                },
+                disabled: busy || !companyId,
+                onClick: () => setReopenDialogOpen(true),
               },
             ]
           : []),
@@ -869,14 +857,6 @@ export default function SlocCostingGroupPage() {
                 </select>
               </label>
             </div>
-            {isClosed && canReopen && reopenWindowOk ? (
-              <input
-                value={reopenReason}
-                onChange={(event) => setReopenReason(event.target.value)}
-                placeholder="Reason to reopen"
-                className="h-10 max-w-md border border-slate-300 px-3 text-sm"
-              />
-            ) : null}
             <ErpSummaryChips
               items={[
                 {
@@ -2038,5 +2018,46 @@ export default function SlocCostingGroupPage() {
         ),
       }}
     />
+    {reopenDialogOpen ? (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40">
+        <div className="grid w-[420px] gap-3 border border-slate-300 bg-white p-5 shadow-lg">
+          <h3 className="text-sm font-semibold text-slate-900">Reopen {month}?</h3>
+          <input
+            autoFocus
+            value={reopenReason}
+            onChange={(event) => setReopenReason(event.target.value)}
+            placeholder="Reason"
+            className="h-10 border border-slate-300 px-3 text-sm"
+          />
+          <p className="text-xs text-slate-500">Posted costing is not recalculated. Later months are not re-carried.</p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setReopenDialogOpen(false)}
+              className="border border-slate-400 bg-white px-3 py-1 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy || !reopenReason.trim()}
+              onClick={() =>
+                void withBusy(async () => {
+                  await reopenAc06Month({ company_id: companyId, rate_month: month, reason: reopenReason.trim() });
+                  setReopenReason("");
+                  setReopenDialogOpen(false);
+                  setEditEnabledIds([]);
+                  setEditPickIds([]);
+                })
+              }
+              className="border border-rose-700 bg-rose-50 px-3 py-1 text-xs font-semibold disabled:opacity-40"
+            >
+              Reopen Month
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null}
+    </>
   );
 }
