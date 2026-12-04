@@ -3,8 +3,8 @@
  * Gate: 27.19
  * Domain: PRODUCTION
  * Purpose: PR19 Partial Batch Reversal + PR20 Partial Reversal Report (§83.7,
- * LOCKED 2026-07-12, MTO/HPS scope only). Reuses existing movement types
- * (P101/P102/P261/P262) — no new movement type codes. Operates only on
+ * LOCKED 2026-07-12, MTO/HPS scope only). Posts its own movement types
+ * (P271 OUT / P272 IN, PARTIAL_REV bucket in Stock History — see migration 20261204120000). Operates only on
  * already-VERIFIED batches sitting in UNRESTRICTED stock; has nothing to do
  * with Customer Return/QA-Blocked-release (a separate, still-undesigned,
  * Dispatch-blocked feature).
@@ -1299,7 +1299,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
       // current rate; carry the SFG's own booked rate (§104.8) for ledger value symmetry.
       movements.push(toMovement({
         documentNumber: docNumber, documentDate: today, postingDate: today,
-        movementTypeCode: "P102", companyId, storageLocationId: sfgSlocId,
+        movementTypeCode: "P271", companyId, storageLocationId: sfgSlocId,
         materialId: selectedMaterialId, quantity: reverseQty, baseUomCode: sfgBaseUom, unitValue: fgRef.rate,
         stockTypeCode: "UNRESTRICTED", direction: "OUT", reversalOfId: fgRef.docId,
         batchNumber: String(poData.batch_number ?? ""),
@@ -1307,7 +1307,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
       }, "SFG_OUT"));
       lineInserts.push({
         line_type: "SFG", material_id: selectedMaterialId, formulation_material_id: null, included: true,
-        qty: reverseQty, uom_code: sfgBaseUom, movement_type_code: "P102", direction: "OUT",
+        qty: reverseQty, uom_code: sfgBaseUom, movement_type_code: "P271", direction: "OUT",
         storage_location_id: sfgSlocId, line_ref: "SFG_OUT", display_order: 1,
       });
 
@@ -1343,7 +1343,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
 
         movements.push(toMovement({
           documentNumber: docNumber, documentDate: today, postingDate: today,
-          movementTypeCode: "P262", companyId, storageLocationId: slocId,
+          movementTypeCode: "P272", companyId, storageLocationId: slocId,
           materialId: effectiveMaterialId, quantity: rmLine.proportional_actual_qty, baseUomCode: baseUom, unitValue: rmRef.rate,
           stockTypeCode: "UNRESTRICTED", direction: "IN", reversalOfId: rmRef.docId,
           // Same batch tag the original Verify-time P261 issue carried (process_order.handlers.ts
@@ -1356,7 +1356,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
         }, rmLine.process_order_line_id));
         lineInserts.push({
           line_type: rmLine.line_material_type, material_id: effectiveMaterialId, formulation_material_id: rmLine.material_id,
-          included: true, qty: rmLine.proportional_actual_qty, uom_code: baseUom, movement_type_code: "P262", direction: "IN",
+          included: true, qty: rmLine.proportional_actual_qty, uom_code: baseUom, movement_type_code: "P272", direction: "IN",
           storage_location_id: slocId, line_ref: rmLine.process_order_line_id, display_order: displayOrder,
         });
         displayOrder += 1;
@@ -1449,7 +1449,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
       // current rate; carry the FG's own booked rate (§104.8) for ledger value symmetry.
       movements.push(toMovement({
         documentNumber: docNumber, documentDate: today, postingDate: today,
-        movementTypeCode: "P102", companyId, storageLocationId: fgSlocId,
+        movementTypeCode: "P271", companyId, storageLocationId: fgSlocId,
         materialId: selectedMaterialId, quantity: reverseQty, baseUomCode: fgBaseUom, unitValue: fgRef.rate,
         stockTypeCode: "UNRESTRICTED", direction: "OUT", reversalOfId: fgRef.docId,
         batchNumber: String(poData.batch_number ?? ""),
@@ -1457,7 +1457,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
       }, "SKU_OUT"));
       lineInserts.push({
         line_type: "SKU", material_id: selectedMaterialId, formulation_material_id: null, included: true,
-        qty: reverseQty, uom_code: fgBaseUom, movement_type_code: "P102", direction: "OUT",
+        qty: reverseQty, uom_code: fgBaseUom, movement_type_code: "P271", direction: "OUT",
         storage_location_id: fgSlocId, line_ref: "SKU_OUT", display_order: 1,
       });
 
@@ -1466,7 +1466,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
       // weighted average is not diluted toward zero.
       movements.push(toMovement({
         documentNumber: docNumber, documentDate: today, postingDate: today,
-        movementTypeCode: "P262", companyId, storageLocationId: sfgLineSlocId,
+        movementTypeCode: "P272", companyId, storageLocationId: sfgLineSlocId,
         materialId: sfgMaterialId, quantity: sfgEquivalentQty, baseUomCode: sfgBaseUom, unitValue: sfgRef.rate,
         stockTypeCode: "UNRESTRICTED", direction: "IN", reversalOfId: sfgRef.docId,
         batchNumber: String(poData.batch_number ?? ""),
@@ -1474,7 +1474,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
       }, "SFG_IN"));
       lineInserts.push({
         line_type: "SFG", material_id: sfgMaterialId, formulation_material_id: null, included: true,
-        qty: sfgEquivalentQty, uom_code: sfgBaseUom, movement_type_code: "P262", direction: "IN",
+        qty: sfgEquivalentQty, uom_code: sfgBaseUom, movement_type_code: "P272", direction: "IN",
         storage_location_id: sfgLineSlocId, line_ref: "SFG_IN", display_order: 2,
       });
 
@@ -1485,7 +1485,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
       // Same SFG rate as Step 2 so the +q/-q pair nets to zero value as well as zero qty.
       movements.push(toMovement({
         documentNumber: docNumber, documentDate: today, postingDate: today,
-        movementTypeCode: "P261", companyId, storageLocationId: sfgLineSlocId,
+        movementTypeCode: "P271", companyId, storageLocationId: sfgLineSlocId,
         materialId: sfgMaterialId, quantity: sfgEquivalentQty, baseUomCode: sfgBaseUom, unitValue: sfgRef.rate,
         stockTypeCode: "UNRESTRICTED", direction: "OUT", reversalOfId: null,
         batchNumber: String(poData.batch_number ?? ""),
@@ -1493,7 +1493,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
       }, "SFG_OUT2"));
       lineInserts.push({
         line_type: "SFG", material_id: sfgMaterialId, formulation_material_id: null, included: true,
-        qty: sfgEquivalentQty, uom_code: sfgBaseUom, movement_type_code: "P261", direction: "OUT",
+        qty: sfgEquivalentQty, uom_code: sfgBaseUom, movement_type_code: "P271", direction: "OUT",
         storage_location_id: sfgLineSlocId, line_ref: "SFG_OUT2", display_order: 3,
       });
 
@@ -1528,7 +1528,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
 
         movements.push(toMovement({
           documentNumber: docNumber, documentDate: today, postingDate: today,
-          movementTypeCode: "P262", companyId, storageLocationId: slocId,
+          movementTypeCode: "P272", companyId, storageLocationId: slocId,
           materialId: effectiveMaterialId, quantity: rmLine.proportional_actual_qty, baseUomCode: baseUom, unitValue: rmRef.rate,
           stockTypeCode: "UNRESTRICTED", direction: "IN", reversalOfId: rmRef.docId,
           // Same batch tag Verify's own P261 issue carries on RM/INT lines -- traceability only.
@@ -1537,7 +1537,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
         }, rmLine.process_order_line_id));
         lineInserts.push({
           line_type: rmLine.line_material_type, material_id: effectiveMaterialId, formulation_material_id: rmLine.material_id,
-          included: true, qty: rmLine.proportional_actual_qty, uom_code: baseUom, movement_type_code: "P262", direction: "IN",
+          included: true, qty: rmLine.proportional_actual_qty, uom_code: baseUom, movement_type_code: "P272", direction: "IN",
           storage_location_id: slocId, line_ref: rmLine.process_order_line_id, display_order: displayOrder,
         });
         displayOrder += 1;
@@ -1612,7 +1612,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
 
         movements.push(toMovement({
           documentNumber: docNumber, documentDate: today, postingDate: today,
-          movementTypeCode: "P262", companyId, storageLocationId: slocId,
+          movementTypeCode: "P272", companyId, storageLocationId: slocId,
           materialId: effectiveMaterialId, quantity: proportionalQty, baseUomCode: baseUom, unitValue: pmRef.rate,
           stockTypeCode: "UNRESTRICTED", direction: "IN", reversalOfId: pmRef.docId,
           batchNumber: null,
@@ -1620,7 +1620,7 @@ export async function createPartialBatchReversalHandler(req: Request, ctx: ProdH
         }, pmLineId));
         lineInserts.push({
           line_type: "PM", material_id: effectiveMaterialId, formulation_material_id: String(pmLine.material_id ?? ""),
-          included: true, qty: proportionalQty, uom_code: baseUom, movement_type_code: "P262", direction: "IN",
+          included: true, qty: proportionalQty, uom_code: baseUom, movement_type_code: "P272", direction: "IN",
           storage_location_id: slocId, line_ref: pmLineId, display_order: displayOrder,
         });
         displayOrder += 1;
