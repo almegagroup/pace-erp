@@ -26138,3 +26138,33 @@ lot 1000 → GE 300 (cancelled GE 200 উপেক্ষিত) = 700 → নি
 **Code:** `mts_family_planner.logic.ts` `ownNeed()` (group-only হলে `return null`); পুরনো test "a group-only RP member still projects at its individual 20-day guard" উল্টে নতুন নিয়মে লেখা হয়েছে। `mts_rolling_plan.handlers.ts` — `group_covered` + remark + `explain` payload। `rollingPlanWorkbook.js` — **EXPLAIN_README / EXPLAIN_DAILY / EXPLAIN_DRAWS / EXPLAIN_GROUPS** (প্রতিদিন প্রতি material-এর opening/arrival/lot/use/group draw/closing/cover/flag, কোন group কোন receipt থেকে কত নিল, group-এর first below Target/Critical/shortage তারিখ; base UoM-এ)।
 
 **বাকি:** live click-through (deployed app-এ Excel নামিয়ে CMP003/CMP005-এর MHEC ও WOVENSACK মেলানো); `place()`-এ `MEMBER_GUARD` label এখন dead path (আচরণে প্রভাব নেই, পরে সাফ করা যায়)।
+
+---
+
+## 147. AC06 — Reopen Month (✅ DESIGN LOCKED 2026-12-04, business owner rules; implementation same day)
+
+**Why:** AC06 "Close Month" was one-way. A wrong rate found after close had no fix path. Business owner wants a controlled reopen.
+
+**Owner rules (verbatim intent):**
+1. A closed month can be reopened by an authorised user. While closed, UI shows closed state + "Reopen Month".
+2. Only the **current** or **previous** calendar month (IST) can be reopened — never older.
+3. After reopen: tick rows (select-all or individual) → "Enable Edit" → edit → Save. Then Close Month again.
+4. Reopen, edit+save, close-again = **only** L1_AUDITOR / L2_AUDITOR, DIRECTOR, ACL-MASTER (P0076). Nobody else (plain Accounts included).
+5. Save after an edit needs **no approval**.
+
+**What Close locks today (verified in code + live DB):** `close_ac06_month()` copies lines/group-config/FG-type-scope into `ac06_month_archive*` and sets `ac06_month.status='CLOSED'`. Every mutating handler (rates, split insert/delete, verify, material-inclusion, assign/unassign, fg-type-scope) returns `AC06_MONTH_CLOSED`. Readers (`resolveAc06RatesAsOf`, reco_data, ac07, report) read the **archive** when CLOSED and live `ac06_month_line` when OPEN. `resolve_ac06_dispatch_rate()` reads live lines regardless of status.
+
+**Design (one source of truth = live `ac06_month_line`):**
+- `reopen_ac06_month(month, actor, reason)` (plpgsql, one transaction): requires status CLOSED and rate_month ∈ {current, previous} in Asia/Kolkata; saves the old archive lines as JSON in the audit event; deletes the archive (children cascade; nothing else references it); sets status OPEN, `is_reopened=true`, `reopened_at/by/reason`, `reopen_count+1`. Live lines were never deleted at close, so they already equal the archived values — no copy-back needed.
+- While `is_reopened`, every mutating handler additionally requires `ACC_SLOC_COSTING_REOPEN:EDIT` (a plain Accounts rate-writer is blocked on a reopened month). Close-again also requires it (Director has no `CLOSE` grant).
+- `close_ac06_month()` re-archives as before, clears `is_reopened`, writes a `CLOSED_AGAIN` event.
+- Audit: new `erp_production.ac06_month_event` (REOPENED with mandatory reason + prior-archive JSON, RATES_SAVED with line count, CLOSED_AGAIN). Append-only.
+- Stock/costing impact: **no stock posting is touched**. Already-posted dispatch/reco rows keep the rate they used; edits apply to documents resolved afterwards. Later months already created are **not** re-carried-forward (carry-forward only happens at month creation). Both facts are shown to the user in the reopen confirm in one short line.
+
+**ACL (patterns #1,#5,#6,#8,#4):** new hidden resource `ACC_SLOC_COSTING_REOPEN` with two actions — `WRITE` = reopen, `EDIT` = edit/save/close-again while reopened (distinct from `ACC_SLOC_COSTING_CLOSE`/`RATE`). One capability `CAP_AC06_REOPEN` → roles DIRECTOR, L1_AUDITOR, L2_AUDITOR, and work contexts AUDIT, DIRECTOR, ACL-MASTER (every company that already carries AC06 caps in that context). No role arrays in code: handlers call `canMaintainCompanyResource`. Routes: `POST /api/production/ac06/reopen` registered in `route-acl-registry.ts`. New `acl_versions` row per affected company (capture is one-time per version), then `NOTIFY pgrst, 'reload schema'`.
+
+**Company scope:** `assertCompanyScope` via existing `companyScope()` on the new route; permission flags `can_reopen` / `can_reopen_edit` returned by the workspace.
+
+**UI (minimal text):** closed month → "Reopen Month" button (only if `can_reopen` and month is current/previous), reason prompt. Reopened month → chip "Reopened", Rate tab gets an Edit checkbox column (select-all + per-row), "Enable Edit" button, inputs editable only for enabled rows, Save Rates saves those rows, Close Month available to reopen-editors.
+
+**Non-goals:** approval workflow on save (owner: none); reopening older months; re-propagating to later months; recomputing posted dispatch costing.

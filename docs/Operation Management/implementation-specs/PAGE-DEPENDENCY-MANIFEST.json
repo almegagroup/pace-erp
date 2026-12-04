@@ -8977,6 +8977,30 @@
         "skipAcl": false
       },
       {
+        "fn": "reopenAc06Month",
+        "method": "POST",
+        "path": "/api/production/ac06/reopen",
+        "resourceCode": "ACC_SLOC_COSTING_REOPEN",
+        "action": "WRITE",
+        "skipAcl": false
+      },
+      {
+        "fn": "saveAc06ReopenedRates",
+        "method": "POST",
+        "path": "/api/production/ac06/reopen/rates",
+        "resourceCode": "ACC_SLOC_COSTING_REOPEN",
+        "action": "EDIT",
+        "skipAcl": false
+      },
+      {
+        "fn": "closeAc06ReopenedMonth",
+        "method": "POST",
+        "path": "/api/production/ac06/reopen/close",
+        "resourceCode": "ACC_SLOC_COSTING_REOPEN",
+        "action": "EDIT",
+        "skipAcl": false
+      },
+      {
         "fn": "getAc06History",
         "method": "GET",
         "path": "/api/production/ac06/history",

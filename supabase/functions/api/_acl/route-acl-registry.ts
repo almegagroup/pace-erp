@@ -542,6 +542,10 @@ const EXACT_ROUTE_ACL: Record<string, RouteAclMeta> = {
   "POST:/api/production/ac06/rates/split/delete":    { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_RATE", action: "WRITE" },
   "POST:/api/production/ac06/verify":                { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_VERIFY", action: "WRITE" },
   "POST:/api/production/ac06/close":                 { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_CLOSE", action: "WRITE" },
+  "POST:/api/production/ac06/reopen":                { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_REOPEN", action: "WRITE" },
+  // Re-close of a reopened month: Director holds REOPEN:EDIT but no CLOSE grant.
+  "POST:/api/production/ac06/reopen/rates":         { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_REOPEN", action: "EDIT" },
+  "POST:/api/production/ac06/reopen/close":          { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_REOPEN", action: "EDIT" },
   "GET:/api/production/ac06/report":                 { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_GROUP", action: "VIEW" },
   "GET:/api/production/ac06/history":                { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_GROUP", action: "VIEW" },
   // SO01 needs only the approved month labels while creating an order, not AC06 rates.
