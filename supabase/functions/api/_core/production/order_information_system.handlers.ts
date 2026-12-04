@@ -725,7 +725,8 @@ export async function getOrderInformationReportHandler(req: Request, ctx: ProdHa
       return 7;
     }
 
-    const rows = ledgerRows.map((row) => {
+    // deno-lint-ignore no-explicit-any
+    const rows: Array<Record<string, any>> = ledgerRows.map((row) => {
       const doc = docMap.get(String(row.stock_document_id));
       const material = materialMap.get(String(row.material_id));
       const company = companyMap.get(String(row.company_id));
@@ -813,6 +814,171 @@ export async function getOrderInformationReportHandler(req: Request, ctx: ProdHa
         _tier: tier,
       };
     });
+
+    // ── PR19 salvage trace (business owner, 2026-12-04) ───────────────────────────────────
+    // Three columns, no more:
+    //   salvaged_to_batch   -- on every row of a PR19 reversal document: the batch the salvage went to
+    //   salvaged_from_batch -- on the salvage batch's own item rows: the batch(es) it was salvaged from
+    //   salvage_qty         -- same row: how much of that item came in as salvage (RM/INT/PM only)
+    // If the salvage batch never consumed that item itself there is no row to hang the qty on, so a
+    // row is ADDED for it (is_salvage_added) -- Posted Qty stays blank since nothing was posted there.
+    for (const row of rows) {
+      row.salvaged_to_batch = null;
+      row.salvaged_from_batch = null;
+      row.salvage_qty = null;
+      row.is_salvage_added = false;
+    }
+    const batchesInView = [...new Set(rows.map((r) => toTrimmedString(r.batch_number)).filter(Boolean))];
+    if (batchesInView.length > 0) {
+      let reversals: JsonRecord[];
+      try {
+        const revSelect = "id, document_number, source_batch_number, salvage_batch_number, status, created_at";
+        const [bySource, bySalvage] = await Promise.all([
+          fetchInChunks<JsonRecord>(batchesInView, (c) =>
+            serviceRoleClient.schema("erp_production").from("partial_batch_reversal")
+              .select(revSelect).in("source_batch_number", c).order("id", { ascending: true })),
+          fetchInChunks<JsonRecord>(batchesInView, (c) =>
+            serviceRoleClient.schema("erp_production").from("partial_batch_reversal")
+              .select(revSelect).in("salvage_batch_number", c).order("id", { ascending: true })),
+        ]);
+        const byId = new Map<string, JsonRecord>();
+        for (const r of [...bySource, ...bySalvage]) byId.set(String(r.id), r);
+        reversals = [...byId.values()].filter((r) => toUpperTrimmedString(r.status) === "POSTED");
+      } catch {
+        throw new Error("PROD_OIS_ENRICH_FAILED");
+      }
+
+      if (reversals.length > 0) {
+        const salvageBatchByDoc = new Map(
+          reversals
+            .filter((r) => toTrimmedString(r.salvage_batch_number))
+            .map((r) => [toTrimmedString(r.document_number), toTrimmedString(r.salvage_batch_number)] as const),
+        );
+        for (const row of rows) {
+          if (row.reference_document_type === "PARTIAL_REV") {
+            row.salvaged_to_batch = salvageBatchByDoc.get(String(row.reference_document_number)) ?? null;
+          }
+        }
+
+        const viewBatchSet = new Set(batchesInView);
+        const salvageReversals = reversals.filter((r) => {
+          const sb = toTrimmedString(r.salvage_batch_number);
+          return sb && viewBatchSet.has(sb) && processOrderByBatch.has(sb);
+        });
+        if (salvageReversals.length > 0) {
+          const reversalById = new Map(salvageReversals.map((r) => [String(r.id), r]));
+          let lineRows: JsonRecord[];
+          try {
+            lineRows = await fetchInChunks<JsonRecord>([...reversalById.keys()], (c) =>
+              serviceRoleClient.schema("erp_production").from("partial_batch_reversal_line")
+                .select("id, reversal_id, line_type, material_id, qty")
+                .in("reversal_id", c)
+                .eq("included", true)
+                .in("line_type", ["RM", "INT", "PM"])
+                .order("id", { ascending: true }));
+          } catch {
+            throw new Error("PROD_OIS_ENRICH_FAILED");
+          }
+
+          // One entry per (salvage batch, material): total qty + every source batch it came from.
+          const salvageItems = new Map<string, {
+            salvageBatch: string; materialId: string; lineType: string; qty: number;
+            sources: string[]; createdAt: string; reversalId: string;
+          }>();
+          for (const line of lineRows) {
+            const rev = reversalById.get(String(line.reversal_id));
+            if (!rev) continue;
+            const qty = Number(line.qty ?? 0);
+            if (!(qty > 0)) continue;
+            const salvageBatch = toTrimmedString(rev.salvage_batch_number);
+            const materialIdOfLine = toTrimmedString(line.material_id);
+            const key = `${salvageBatch}|${materialIdOfLine}`;
+            const source = toTrimmedString(rev.source_batch_number);
+            const existing = salvageItems.get(key);
+            if (existing) {
+              existing.qty += qty;
+              if (source && !existing.sources.includes(source)) existing.sources.push(source);
+            } else {
+              salvageItems.set(key, {
+                salvageBatch, materialId: materialIdOfLine, lineType: toUpperTrimmedString(line.line_type), qty,
+                sources: source ? [source] : [], createdAt: toTrimmedString(rev.created_at), reversalId: String(rev.id),
+              });
+            }
+          }
+
+          // Materials the salvage batch never consumed itself aren't in materialMap yet.
+          const missingMaterialIds = [...new Set([...salvageItems.values()].map((i) => i.materialId))]
+            .filter((id) => id && !materialMap.has(id));
+          if (missingMaterialIds.length > 0) {
+            const extra = await fetchInChunks<JsonRecord>(missingMaterialIds, (c) =>
+              serviceRoleClient.schema("erp_master").from("material_master")
+                .select("id, pace_code, external_code, material_name, material_type").in("id", c))
+              .catch(() => { throw new Error("PROD_OIS_ENRICH_FAILED"); });
+            for (const m of extra) materialMap.set(String(m.id), m);
+          }
+
+          for (const item of salvageItems.values()) {
+            const salvagePo = processOrderByBatch.get(item.salvageBatch);
+            if (!salvagePo) continue;
+            const sourcesText = item.sources.join(", ");
+            // The salvage batch's own consumption row for this exact item, if it has one.
+            const host = rows.find((r) =>
+              toTrimmedString(r.batch_number) === item.salvageBatch
+              && toTrimmedString(r.material_id) === item.materialId
+              && r.movement_type_code === "P261"
+              && (r.reference_document_type === "PROC_PO" || r.reference_document_type === "PACK_PO")
+              && r.salvage_qty == null);
+            if (host) {
+              host.salvaged_from_batch = sourcesText;
+              host.salvage_qty = item.qty;
+              continue;
+            }
+            const anchor = rows.find((r) => toTrimmedString(r.batch_number) === item.salvageBatch);
+            const material = materialMap.get(item.materialId);
+            const isPm = item.lineType === "PM";
+            rows.push({
+              id: `salvage-${item.reversalId}-${item.materialId}`,
+              company_id: anchor?.company_id ?? salvagePo.company_id,
+              company_code: anchor?.company_code ?? null,
+              posting_date: item.createdAt ? item.createdAt.slice(0, 10) : anchor?.posting_date ?? null,
+              material_id: item.materialId,
+              material_name: material?.material_name ?? null,
+              external_code: material?.external_code || material?.pace_code || null,
+              pace_code: material?.pace_code ?? null,
+              material_type: material?.material_type ?? item.lineType,
+              stroke_number: anchor?.stroke_number ?? null,
+              machine_code: anchor?.machine_code ?? null,
+              machine_name: anchor?.machine_name ?? null,
+              movement_type_code: null,
+              direction: null,
+              quantity: null,
+              base_uom_code: null,
+              batch_number: item.salvageBatch,
+              batch_number_source: null,
+              reference_document_type: null,
+              reference_document_number: null,
+              dosage_pct: null,
+              standard_qty: null,
+              apl_qty: null,
+              apl_original_qty: null,
+              apl_adjustment_qty: null,
+              apl_trace_note: null,
+              variance_qty: null,
+              num_packs: null,
+              fill_qty_per_pack: null,
+              is_group_start: false,
+              salvaged_to_batch: null,
+              salvaged_from_batch: sourcesText,
+              salvage_qty: item.qty,
+              is_salvage_added: true,
+              _group_po_number: toTrimmedString(salvagePo.po_number),
+              _created_at: item.createdAt,
+              _tier: isPm ? 4 : 2,
+            });
+          }
+        }
+      }
+    }
 
     const groupMinDate = new Map<string, string>();
     for (const row of rows) {
