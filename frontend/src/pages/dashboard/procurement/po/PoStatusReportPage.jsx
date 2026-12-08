@@ -19,7 +19,8 @@ import { useMenu } from "../../../../context/useMenu.js";
 import { useScreenBackInterceptor } from "../../../../hooks/useScreenBackInterceptor.js";
 import { openActionPrompt } from "../../../../store/actionPrompt.js";
 import { openActionConfirm } from "../../../../store/actionConfirm.js";
-import { cancelPurchaseOrder, getPoStatusReport, knockOffPOLine } from "../procurementApi.js";
+import PoItemStockTab from "./PoItemStockTab.jsx";
+import { cancelPurchaseOrder,getPoStatusReport, knockOffPOLine } from "../procurementApi.js";
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const yearStartIso = () => `${todayIso().slice(0, 4)}-01-01`;
@@ -28,7 +29,21 @@ const qty = (value) => (value === null || value === undefined ? "" : Number(valu
 const pct = (part, whole) => (Number(whole) > 0 && Number(part) > 0 ? `${((Number(part) / Number(whole)) * 100).toFixed(1)}%` : "");
 const ACTIVE_LINE = new Set(["OPEN", "PARTIALLY_RECEIVED"]);
 
+const TABS = [{ key: "STATUS", label: "PO Status" }, { key: "ITEM_STOCK", label: "Item Stock" }];
+
 export default function PoStatusReportPage() {
+  const [tab, setTab] = useState("STATUS");
+  const tabBar = (
+    <div className="mb-3 flex gap-1.5">
+      {TABS.map((t) => (
+        <button key={t.key} type="button" onClick={() => setTab(t.key)} className={pill(tab === t.key)}>{t.label}</button>
+      ))}
+    </div>
+  );
+  return tab === "ITEM_STOCK" ? <PoItemStockTab tabBar={tabBar} /> : <PoStatusTab tabBar={tabBar} />;
+}
+
+function PoStatusTab({ tabBar }) {
   const { runtimeContext } = useMenu();
   const queryClient = useQueryClient();
   const companies = useMemo(() => buildTransactionCompanyList(runtimeContext), [runtimeContext]);
@@ -208,6 +223,7 @@ export default function PoStatusReportPage() {
 
   return (
     <ErpScreenScaffold eyebrow="Procurement" title="PO Status" notices={notices} actions={actions}>
+      {tabBar}
       {page === 1 ? (
         <ErpSectionCard eyebrow="Page 1" title="Selection Screen">
           <div className="flex flex-col gap-4">

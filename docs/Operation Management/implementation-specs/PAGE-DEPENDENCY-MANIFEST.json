@@ -9702,5 +9702,32 @@
     "page": "frontend/src/pages/dashboard/procurement/planning/MaterialReqByGroupPage.jsx",
     "dependencyCount": 0,
     "deps": []
+  },
+  {
+    "page": "frontend/src/pages/dashboard/procurement/po/PoStatusReportPage.jsx",
+    "dependencyCount": 2,
+    "deps": [
+      {
+        "fn": "cancelPurchaseOrder",
+        "method": "POST",
+        "path": "/api/procurement/purchase-orders/${encodeURIComponent(id)}/cancel",
+        "resourceCode": "PROC_PO_CREATE",
+        "action": "EDIT",
+        "skipAcl": false
+      },
+      {
+        "fn": "knockOffPOLine",
+        "method": "POST",
+        "path": "/api/procurement/purchase-orders/${encodeURIComponent(id)}/lines/${encodeURIComponent(lineId)}/knock-off",
+        "resourceCode": "PROC_PO_CREATE",
+        "action": "EDIT",
+        "skipAcl": false
+      }
+    ]
+  },
+  {
+    "page": "frontend/src/pages/dashboard/procurement/grn/GrnReceivingReportPage.jsx",
+    "dependencyCount": 0,
+    "deps": []
   }
 ]
