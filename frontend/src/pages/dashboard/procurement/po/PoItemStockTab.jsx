@@ -21,6 +21,7 @@ import { listMaterials } from "../../om/omApi.js";
 import { getPoItemStockReport } from "../procurementApi.js";
 
 const pill = (on) => `rounded-full border px-2.5 py-1 text-xs font-medium ${on ? "border-sky-500 bg-sky-50 text-sky-700" : "border-slate-200 bg-white text-slate-500 hover:border-slate-300"}`;
+const ITEM_TYPES = ["RM", "PM", "INT", "SFG", "FG"];
 const qty = (value) => (value === null || value === undefined ? "" : Number(value).toLocaleString("en-IN", { maximumFractionDigits: 3 }));
 
 export default function PoItemStockTab({ tabBar }) {
@@ -34,6 +35,7 @@ export default function PoItemStockTab({ tabBar }) {
   }, [defaultCompanyId]);
   const effectiveCompanyIds = companyIds.length > 0 ? companyIds : (defaultCompanyId ? [defaultCompanyId] : []);
 
+  const [itemTypes, setItemTypes] = useState([...ITEM_TYPES]);
   const [itemValues, setItemValues] = useState([]);
   const [submitted, setSubmitted] = useState(null);
   const [error, setError] = useState("");
@@ -53,6 +55,7 @@ export default function PoItemStockTab({ tabBar }) {
     const byId = new Map();
     for (const q of materialQueries) {
       for (const m of (Array.isArray(q.data?.data) ? q.data.data : [])) {
+        if (!itemTypes.includes(String(m.material_type ?? "").toUpperCase())) continue;
         if (!byId.has(m.id)) {
           byId.set(m.id, { value: m.id, label: [m.material_name, m.document_name, m.external_code].filter(Boolean).join(" — ") || "—" });
         }
@@ -60,7 +63,16 @@ export default function PoItemStockTab({ tabBar }) {
     }
     return [...byId.values()];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [materialQueries.map((q) => q.dataUpdatedAt).join("|")]);
+  }, [materialQueries.map((q) => q.dataUpdatedAt).join("|"), itemTypes]);
+
+  // Keep only the chosen items that still belong to a selected Item Type.
+  useEffect(() => {
+    const allowed = new Set(materialOptions.map((o) => o.value));
+    setItemValues((current) => (current.every((e) => allowed.has(e.value)) ? current : current.filter((e) => allowed.has(e.value))));
+  }, [materialOptions]);
+  function toggleItemType(type) {
+    setItemTypes((current) => (current.includes(type) ? current.filter((t) => t !== type) : [...current, type]));
+  }
 
   const reportQ = useQuery({
     queryKey: ["po-item-stock-report", submitted],
@@ -155,6 +167,14 @@ export default function PoItemStockTab({ tabBar }) {
                   <button key={c.id} type="button" onClick={() => toggleCompany(String(c.id))} className={pill(effectiveCompanyIds.includes(String(c.id)))} title={c.company_name}>
                     {c.company_code}
                   </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <p className="mb-1.5 text-xs text-slate-500">Item Type</p>
+              <div className="flex flex-wrap gap-1.5">
+                {ITEM_TYPES.map((type) => (
+                  <button key={type} type="button" onClick={() => toggleItemType(type)} className={pill(itemTypes.includes(type))}>{type}</button>
                 ))}
               </div>
             </div>
