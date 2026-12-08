@@ -314,6 +314,7 @@ const EXACT_ROUTE_ACL: Record<string, RouteAclMeta> = {
   // PO24 PO Status (Procurement menu, whoever holds Procurement access) and PO23 GRN Receiving Report (Receiving menu, everyone);
   // both handlers re-check every requested company against the caller's own company scope.
   "GET:/api/procurement/po-status-report":            { skipAcl: false, resourceCode: "PROC_PO_STATUS_REPORT", action: "VIEW" },
+  "GET:/api/procurement/po-item-stock-report":        { skipAcl: false, resourceCode: "PROC_PO_STATUS_REPORT", action: "VIEW" },
   "GET:/api/procurement/grn-receiving-report":        { skipAcl: false, resourceCode: "PROC_GRN_RECEIVING_REPORT", action: "VIEW" },
   // SO06 FG Movement Report -- everyone with a work context; every handler re-checks each requested company against the caller's own.
   "GET:/api/procurement/fg-movement-report":          { skipAcl: false, resourceCode: "PROC_FG_MOVEMENT_REPORT", action: "VIEW" },
@@ -404,6 +405,8 @@ const EXACT_ROUTE_ACL: Record<string, RouteAclMeta> = {
   "POST:/api/procurement/mts-plan/stroke-settings":  { skipAcl: false, resourceCode: "PROC_MTS_CUSTOMER_PLAN_MAINTAIN", action: "WRITE" },
   "POST:/api/procurement/mts-plan/historical-import/dry-run": { skipAcl: false, resourceCode: "PROC_HISTORICAL_OPERATIONS_IMPORT", action: "WRITE" },
   "POST:/api/procurement/mts-plan/historical-import/commit":  { skipAcl: false, resourceCode: "PROC_HISTORICAL_OPERATIONS_IMPORT", action: "WRITE" },
+  "GET:/api/procurement/material-requirement-by-group/options": { skipAcl: false, resourceCode: "PROC_MTS_MATERIAL_REQ_BY_GROUP", action: "VIEW" },
+  "POST:/api/procurement/material-requirement-by-group/report": { skipAcl: false, resourceCode: "PROC_MTS_MATERIAL_REQ_BY_GROUP", action: "VIEW" },
   "GET:/api/procurement/mts-requirement/access":         { skipAcl: false, resourceCode: "PROC_MTS_REQUIREMENT", action: "VIEW" },
   "GET:/api/procurement/mts-requirement/report":         { skipAcl: false, resourceCode: "PROC_MTS_REQUIREMENT", action: "VIEW" },
   "GET:/api/procurement/mts-requirement/policies":       { skipAcl: false, resourceCode: "PROC_MTS_REQUIREMENT", action: "VIEW" },

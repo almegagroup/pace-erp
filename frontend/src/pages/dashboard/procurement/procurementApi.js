@@ -1522,6 +1522,10 @@ export function getPoStatusReport(params) {
   return fetchProcurement("GET", "/api/procurement/po-status-report", undefined, params);
 }
 
+export function getPoItemStockReport(params) {
+  return fetchProcurement("GET", "/api/procurement/po-item-stock-report", undefined, params);
+}
+
 export function getGrnReceivingReport(params) {
   return fetchProcurement("GET", "/api/procurement/grn-receiving-report", undefined, params);
 }
@@ -1976,6 +1980,15 @@ export function createPrintLog(payload) {
 // plain objects without a `data`/`pagination` key, so read `.rows` directly.
 export function getMtsRequirementAccess(params) {
   return fetchProcurement("GET", "/api/procurement/mts-requirement/access", undefined, params);
+}
+
+// PO25 Material Requirement by Group. Both responses are plain objects (no `data`/`total` key), returned as-is.
+export function getMaterialReqOptions(params) {
+  return fetchProcurement("GET", "/api/procurement/material-requirement-by-group/options", undefined, params);
+}
+
+export function postMaterialReqReport(body) {
+  return fetchProcurement("POST", "/api/procurement/material-requirement-by-group/report", body);
 }
 
 export function getMtsRequirementReport(params) {

@@ -162,6 +162,7 @@ import BlockedIVListPage from "../pages/dashboard/procurement/accounts/BlockedIV
 import ProcurementPlanningPage from "../pages/dashboard/procurement/planning/ProcurementPlanningPage.jsx";
 import MtsCustomerPlanPage from "../pages/dashboard/procurement/planning/MtsCustomerPlanPage.jsx";
 import MtsRequirementPage from "../pages/dashboard/procurement/planning/MtsRequirementPage.jsx";
+import MaterialReqByGroupPage from "../pages/dashboard/procurement/planning/MaterialReqByGroupPage.jsx";
 import HistoricalOperationsImportPage from "../pages/dashboard/procurement/planning/HistoricalOperationsImportPage.jsx";
 import PlantTransferPage from "../pages/dashboard/procurement/transfer/PlantTransferPage.jsx";
 import PlantTransferDetailPage from "../pages/dashboard/procurement/transfer/PlantTransferDetailPage.jsx";
@@ -774,6 +775,10 @@ export default function AppRouter() {
                   <Route
                     path="procurement/mts-requirement"
                     element={<MtsRequirementPage />}
+                  />
+                  <Route
+                    path="procurement/material-requirement-by-group"
+                    element={<MaterialReqByGroupPage />}
                   />
                   <Route
                     path="procurement/historical-operations-import"

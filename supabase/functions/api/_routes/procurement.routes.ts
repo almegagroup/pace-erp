@@ -113,6 +113,10 @@ import {
   getMtsRequirementReportHandler,
   saveMtsRequirementPoliciesHandler,
 } from "../_core/procurement/mts_requirement.handlers.ts";
+import {
+  getMaterialReqOptionsHandler,
+  postMaterialReqReportHandler,
+} from "../_core/procurement/material_requirement_by_group.handlers.ts";
 import { getMtsGroupUsageOrderHandler, saveMtsGroupUsageOrderHandler } from "../_core/procurement/mts_group_usage_order.handlers.ts";
 import { getMtsGroupPolicyHandler, saveMtsGroupPolicyHandler } from "../_core/procurement/mts_group_policy.handlers.ts";
 import {
@@ -180,6 +184,7 @@ import {
 import {
   getGrnReceivingReportHandler,
   getPoStatusReportHandler,
+  getPoItemStockReportHandler,
 } from "../_core/procurement/po_receiving_reports.handlers.ts";
 import {
   listManualCostingRowsHandler,
@@ -880,6 +885,10 @@ export async function dispatchProcurementRoutes(
       return await getMtsPlanProductionCompanyHandler(req, ctx);
     case "POST:/api/procurement/mts-plan/production-company":
       return await saveMtsPlanProductionCompanyHandler(req, ctx);
+    case "GET:/api/procurement/material-requirement-by-group/options":
+      return await getMaterialReqOptionsHandler(req, ctx);
+    case "POST:/api/procurement/material-requirement-by-group/report":
+      return await postMaterialReqReportHandler(req, ctx);
     case "GET:/api/procurement/mts-requirement/access":
       return await getMtsRequirementAccessHandler(req, ctx);
     case "GET:/api/procurement/mts-requirement/report":
@@ -986,6 +995,8 @@ export async function dispatchProcurementRoutes(
       return await getDispatchReportHandler(req, ctx);
     case "GET:/api/procurement/po-status-report":
       return await getPoStatusReportHandler(req, ctx);
+    case "GET:/api/procurement/po-item-stock-report":
+      return await getPoItemStockReportHandler(req, ctx);
     case "GET:/api/procurement/grn-receiving-report":
       return await getGrnReceivingReportHandler(req, ctx);
     case "GET:/api/procurement/fg-movement-report":
