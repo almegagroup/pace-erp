@@ -27,6 +27,7 @@ BEGIN
   IF v_def IS NULL OR position('PRUNED' IN v_def) > 0 THEN
     RETURN; -- missing or already patched
   END IF;
+  v_def := replace(v_def, E'\r', ''); -- the previous migration may have been applied from a CRLF checkout
   v_def := replace(v_def, E'\nEND;\n', E'\n' || v_block || E'END;\n');
   IF position('PRUNED' IN v_def) = 0 THEN
     RAISE EXCEPTION 'complete_grn_reverse patch did not apply';
