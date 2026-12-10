@@ -39,6 +39,12 @@ BEGIN
         sto_id=h.id, sto_line_id=lid, company_id=h.receiving_company_id, vendor_id=h.sending_company_id,
         consignee_company_id=NULL, csn_type='DOMESTIC', delivery_type=h.delivery_type,
         status='ORD', po_qty=(l->>'quantity')::numeric, dispatch_qty=0, total_dispatch_qty=0,
+        -- The sub-CSN inherited the mother's import shipment/document data; as a plant-to-plant STO
+        -- CSN none of it applies (its own dispatch/invoice come from the DO + Tally invoice sync).
+        etd=NULL, etd_is_manual_override=false, bl_number=NULL, bl_date=NULL, boe_number=NULL, boe_date=NULL,
+        boe_exchange_rate=NULL, scheduled_eta_to_port=NULL, eta_at_port=NULL, eta_at_port_is_manual_override=false,
+        ata_at_port=NULL, post_clearance_lr_date=NULL, eta_to_plant_calculated=NULL,
+        invoice_number=NULL, invoice_date=NULL, vessel_name=NULL, voyage_number=NULL,
         payment_term_id=(l->>'payment_term_id')::uuid,
         lc_required=false, last_updated_by=h.created_by, last_updated_at=now()
       WHERE id=c.id;
@@ -56,3 +62,21 @@ JOIN erp_procurement.stock_transfer_order o ON o.id = l.sto_id
 WHERE c.sto_line_id = l.id
   AND o.sto_type = 'CONSIGNMENT_DISTRIBUTION'
   AND c.po_qty <> l.quantity;
+
+-- Existing Distribution-STO CSNs not yet dispatched: drop the inherited mother shipment data.
+UPDATE erp_procurement.consignment_note c
+SET etd=NULL, etd_is_manual_override=false, bl_number=NULL, bl_date=NULL, boe_number=NULL, boe_date=NULL,
+    boe_exchange_rate=NULL, scheduled_eta_to_port=NULL, eta_at_port=NULL, eta_at_port_is_manual_override=false,
+    ata_at_port=NULL, post_clearance_lr_date=NULL, eta_to_plant_calculated=NULL,
+    invoice_number=NULL, invoice_date=NULL, vessel_name=NULL, voyage_number=NULL, last_updated_at=now()
+FROM erp_procurement.stock_transfer_order o
+WHERE o.id=c.sto_id AND o.sto_type='CONSIGNMENT_DISTRIBUTION' AND c.mother_csn_id IS NOT NULL AND c.status='ORD';
+
+-- GRN post used to blank BL Date / BOE on import CSNs; restore from the CSN field history.
+UPDATE erp_procurement.consignment_note c
+SET bl_date = COALESCE(c.bl_date, (SELECT h.new_value::date FROM erp_procurement.csn_field_history h WHERE h.csn_id=c.id AND h.field_name='bl_date' AND h.new_value IS NOT NULL AND h.new_value<>'' ORDER BY h.changed_at DESC LIMIT 1)),
+    boe_number = COALESCE(c.boe_number, (SELECT h.new_value FROM erp_procurement.csn_field_history h WHERE h.csn_id=c.id AND h.field_name='boe_number' AND h.new_value IS NOT NULL AND h.new_value<>'' ORDER BY h.changed_at DESC LIMIT 1)),
+    boe_date = COALESCE(c.boe_date, (SELECT h.new_value::date FROM erp_procurement.csn_field_history h WHERE h.csn_id=c.id AND h.field_name='boe_date' AND h.new_value IS NOT NULL AND h.new_value<>'' ORDER BY h.changed_at DESC LIMIT 1)),
+    last_updated_at = now()
+WHERE c.status='GRD' AND c.csn_type='IMPORT' AND c.mother_csn_id IS NULL
+  AND (c.bl_date IS NULL OR c.boe_number IS NULL OR c.boe_date IS NULL);

@@ -1334,28 +1334,35 @@ export async function createAndPostGRNFromLineHandler(
     if (csnId) {
       debugStep = "SYNC_CSN";
       const vendorType = toUpperTrimmedString(poData?.vendor_type) || "DOMESTIC";
+      // GRN only ever ADDS document data to the CSN: a field the GRN form left blank must not
+      // wipe a value already on the CSN (BL Date / BOE entered earlier on the tracker were being
+      // overwritten with null on every import GRN, which also blanked ATD).
       const csnPatch: JsonRecord = {
         status: "GRD",
         grn_id: grn.id,
         grn_date: grnDate,
         received_qty: receivedQty,
         total_received_qty: receivedQty,
-        invoice_number: grn.invoice_number ?? null,
-        invoice_date: grn.invoice_date ?? null,
         last_updated_at: new Date().toISOString(),
       };
+      const setIfPresent = (key: string, value: unknown) => {
+        const text = toTrimmedString(value);
+        if (text) csnPatch[key] = value;
+      };
+      setIfPresent("invoice_number", grn.invoice_number);
+      setIfPresent("invoice_date", grn.invoice_date);
       if (vendorType === "DOMESTIC") {
-        csnPatch.domestic_transporter_id = grn.transporter_id ?? null;
-        csnPatch.lr_number = grn.lr_number ?? null;
-        csnPatch.lr_date = grn.lr_date ?? null;
+        setIfPresent("domestic_transporter_id", grn.transporter_id);
+        setIfPresent("lr_number", grn.lr_number);
+        setIfPresent("lr_date", grn.lr_date);
       } else {
-        csnPatch.transporter_id = grn.transporter_id ?? null;
-        csnPatch.bl_number = grn.bl_number ?? null;
-        csnPatch.bl_date = grn.bl_date ?? null;
-        csnPatch.boe_number = grn.boe_number ?? null;
-        csnPatch.boe_date = grn.boe_date ?? null;
-        csnPatch.lr_number_port_to_plant = grn.lr_number ?? null;
-        csnPatch.post_clearance_lr_date = grn.lr_date ?? null;
+        setIfPresent("transporter_id", grn.transporter_id);
+        setIfPresent("bl_number", grn.bl_number);
+        setIfPresent("bl_date", grn.bl_date);
+        setIfPresent("boe_number", grn.boe_number);
+        setIfPresent("boe_date", grn.boe_date);
+        setIfPresent("lr_number_port_to_plant", grn.lr_number);
+        setIfPresent("post_clearance_lr_date", grn.lr_date);
       }
       const csnUpdate = await serviceRoleClient.schema("erp_procurement").from("consignment_note")
         .update(csnPatch).eq("id", csnId);
