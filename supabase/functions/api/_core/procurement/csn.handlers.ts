@@ -1415,7 +1415,10 @@ export async function enrichTrackerRows(rows: CsnRow[]): Promise<CsnRow[]> {
     const activeDispatchQty = Number(poLineBalanceMap.get(toTrimmedString(row.po_line_id)) ?? 0);
     const balanceQty = usePoLineQty
       ? Number(Math.max(0, orderedQty - Number((poLine as Record<string, unknown> | undefined)?.knocked_off_qty ?? 0) - activeDispatchQty).toFixed(6))
-      : null;
+      // STO CSN: balance = STO qty not yet covered by a Delivery Order (DO sync keeps total_dispatch_qty).
+      : isStoCsn
+        ? Number(Math.max(0, orderedQty - Number(row.total_dispatch_qty ?? 0)).toFixed(6))
+        : null;
 
     return {
       ...row,
