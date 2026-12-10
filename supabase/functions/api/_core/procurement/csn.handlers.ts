@@ -1282,7 +1282,7 @@ export async function enrichTrackerRows(rows: CsnRow[]): Promise<CsnRow[]> {
       ? serviceRoleClient
         .schema("erp_procurement")
         .from("stock_transfer_order_line")
-        .select("id, sto_id, material_id, quantity, uom_code, payment_term_id, transfer_price, transfer_price_currency, currency_code")
+        .select("id, sto_id, material_id, quantity, uom_code, payment_term_id, transfer_price, transfer_price_currency, currency_code, expected_delivery_date")
         .in("sto_id", stoIds)
       : Promise.resolve({ data: [], error: null }),
     poLineIds.length
@@ -1481,7 +1481,10 @@ export async function enrichTrackerRows(rows: CsnRow[]): Promise<CsnRow[]> {
       mother_csn_display_number: mother?.csn_number
         ? `${mother?.mother_csn_id && !mother?.sto_id ? "Sub-CSN" : "CSN"}-${toTrimmedString(mother.csn_number)}`
         : null,
-      expected_delivery_date: po?.expected_delivery_date ?? null,
+      // STO CSNs have no PO: baseline delivery date is the STO line's own Expected Delivery Date.
+      expected_delivery_date: isStoCsn
+        ? (toTrimmedString(stoLine?.expected_delivery_date) || null)
+        : (po?.expected_delivery_date ?? null),
       ge_number: gateEntry?.ge_number ?? null,
       grn_number: grn?.grn_number ?? null,
       actual_arrival_date: row.gate_entry_date ?? row.ata_at_port ?? null,
