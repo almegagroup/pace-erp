@@ -829,7 +829,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
             ))}
           </div>
           <MtsItemPlanQaLots plan={plan} />
-          <WaterfallVerdict waterfall={view.waterfall} futureOrders={view.future_orders} asOf={plan?.calendar?.as_of ?? asOf} />
+          <WaterfallVerdict waterfall={view.waterfall} futureOrders={view.future_orders} asOf={plan?.calendar?.as_of ?? asOf} unit={familyUom || "KG"} />
           <div className="grid gap-2">
             {plan.family.is_family ? (
               <MtsItemPlanLevelGrid
@@ -876,7 +876,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
               width="min(1100px, calc(100vw - 24px))"
             >
             <div className="grid content-start gap-3">
-              {panel === "waterfall" ? <MtsWaterfallPanel waterfall={view.waterfall} futureOrders={view.future_orders} asOf={plan?.calendar?.as_of ?? asOf} /> : null}
+              {panel === "waterfall" ? <MtsWaterfallPanel waterfall={view.waterfall} futureOrders={view.future_orders} asOf={plan?.calendar?.as_of ?? asOf} unit={familyUom || "KG"} /> : null}
               {panel === "prediction" ? (
               <>
               <section className="grid gap-1 border border-amber-300 bg-amber-50 p-2">

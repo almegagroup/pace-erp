@@ -8,7 +8,7 @@ const KG = (value) => Math.round(Number(value) || 0).toLocaleString("en-IN");
 
 export function eventText(event) {
   if (event.kind === "OPENING_RESERVE") return "Opening reserve to Max";
-  if (event.kind === "RECEIPT") return `Receipt lands in the pool${event.references?.length ? ` (${event.references.join(", ")})` : ""}`;
+  if (event.kind === "RECEIPT") return `Receipt lands in the pool${event.references?.length ? ` (${event.references.map(readableRef).join(", ")})` : ""}`;
   if (event.kind === "WAITING") return "At / below Min — waiting, pool has nothing to give";
   return "At Min — tops up to Max from the pool";
 }
@@ -52,7 +52,10 @@ export function matrixGrid(waterfall, day) {
  * much is missing and from when, that this is the reserve being below Max (not a stock-out), and what supplies it: the next receipt
  * (CSN / PO) or the engine's order, and whether that order's PO-by date has already passed.
  */
-export function waterfallLines(waterfall, futureOrders = [], asOf = null) {
+/** "Engine lot <material uuid> #2" -> "Engine lot #2": a raw id is never shown to the reader (the material and quantity follow in brackets). */
+const readableRef = (ref) => String(ref).replace(/Engine lot [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} #/i, "Engine lot #");
+
+export function waterfallLines(waterfall, futureOrders = [], asOf = null, unit = "KG") {
   const events = waterfall?.events ?? [];
   const firstShort = new Map();
   for (const event of events) {
@@ -61,14 +64,14 @@ export function waterfallLines(waterfall, futureOrders = [], asOf = null) {
   }
   if (firstShort.size === 0) return [{ tone: "ok", level: null, text: "Every level is filled to its Max from the pool for the whole horizon. No order is needed for the waterfall." }];
   return [...firstShort.values()].map((event) => {
-    const missing = `${KG(event.shortfall)} KG missing`;
+    const missing = `${KG(event.shortfall)} ${unit || "KG"} missing`;
     const head = event.kind === "OPENING_RESERVE"
       ? `${event.level} cannot be set aside up to its Max today: ${missing} (not a stock-out).`
       : `${event.level} reaches its Min on ${event.day} and the pool cannot refill it to Max: ${missing}.`;
     const receipt = events.filter((e) => e.kind === "RECEIPT" && e.day >= event.day)
       .sort((a, b) => String(a.day).localeCompare(String(b.day)))[0];
     const supply = receipt
-      ? ` Next supply: ${receipt.references?.length ? `${receipt.references.join(", ")} ` : ""}(${receipt.material ?? ""} ${KG(receipt.qty)}) lands ${receipt.day}.`
+      ? ` Next supply: ${receipt.references?.length ? `${receipt.references.map(readableRef).join(", ")} ` : ""}(${receipt.material ?? ""} ${KG(receipt.qty)}) lands ${receipt.day}.`
       : "";
     const order = (futureOrders ?? []).filter((o) => o.po_by && (!o.covers || String(o.covers).includes(String(event.level).replace(/^Exclusive — /, "")) || String(o.covers).includes(event.level)))
       .sort((a, b) => String(a.po_by).localeCompare(String(b.po_by)))[0]

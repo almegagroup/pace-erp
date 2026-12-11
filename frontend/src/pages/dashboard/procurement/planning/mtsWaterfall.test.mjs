@@ -61,3 +61,14 @@ test("a short level with nothing to supply it says so", () => {
   assert.equal(line.tone, "bad");
   assert.match(line.text, /No receipt or engine order covers it yet/);
 });
+
+test("waterfallLines shows the unit and never a raw engine-lot id", () => {
+  const w = { events: [
+    { day: "2026-12-11", kind: "OPENING_RESERVE", level_kind: "OWN", level: "Exclusive", shortfall: 1666, wanted: 1666 },
+    { day: "2026-12-23", kind: "RECEIPT", level_kind: "POOL", level: null, material: "BAG", qty: 3009, references: ["Engine lot d0b6fa2a-e0d2-465f-bbd2-1b0268ff7b89 #1"] },
+  ] };
+  const [line] = waterfallLines(w, [], "2026-12-11", "NOS");
+  assert.match(line.text, /1,666 NOS missing/);
+  assert.match(line.text, /Engine lot #1 \(BAG/);
+  assert.doesNotMatch(line.text, /d0b6fa2a/);
+});

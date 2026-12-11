@@ -15,8 +15,8 @@ const kg = (value) => (value === null || value === undefined ? "—" : Math.roun
 const days = (value) => (value === null || value === undefined ? "—" : String(Math.round(Number(value))));
 const TONE = { ok: "border-emerald-300 bg-emerald-50 text-emerald-900", warn: "border-amber-300 bg-amber-50 text-amber-900", bad: "border-rose-300 bg-rose-50 text-rose-900" };
 
-export function WaterfallVerdict({ waterfall, futureOrders, asOf }) {
-  const lines = useMemo(() => waterfallLines(waterfall, futureOrders, asOf), [waterfall, futureOrders, asOf]);
+export function WaterfallVerdict({ waterfall, futureOrders, asOf, unit = "KG" }) {
+  const lines = useMemo(() => waterfallLines(waterfall, futureOrders, asOf, unit), [waterfall, futureOrders, asOf, unit]);
   if (!waterfall) return null;
   return (
     <div className="grid gap-1">
@@ -25,7 +25,7 @@ export function WaterfallVerdict({ waterfall, futureOrders, asOf }) {
   );
 }
 
-export default function MtsWaterfallPanel({ waterfall, futureOrders, asOf }) {
+export default function MtsWaterfallPanel({ waterfall, futureOrders, asOf, unit = "KG" }) {
   const [day, setDay] = useState("");
   const rows = useMemo(() => flowRows(waterfall), [waterfall]);
   const snapshotDays = useMemo(() => (waterfall?.matrix ?? []).map((s) => s.day), [waterfall]);
@@ -63,7 +63,7 @@ export default function MtsWaterfallPanel({ waterfall, futureOrders, asOf }) {
 
   return (
     <div className="grid content-start gap-3">
-      <WaterfallVerdict waterfall={waterfall} futureOrders={futureOrders} asOf={asOf} />
+      <WaterfallVerdict waterfall={waterfall} futureOrders={futureOrders} asOf={asOf} unit={unit} />
       <section className="grid gap-1">
         <h3 className="text-sm font-semibold text-slate-800">1. Each level — Min / Max days, cover and reserve now</h3>
         <p className="text-xs text-slate-500">Exclusive use first, then each group from narrow to broad. A level takes from the pool only when it falls to its own Min.</p>
