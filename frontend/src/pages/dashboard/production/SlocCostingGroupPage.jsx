@@ -13,6 +13,9 @@ import { listStorageLocations } from "../om/omApi.js";
 import {
   assignAc06CostingGroup,
   closeAc06Month,
+  closeAc06ReopenedMonth,
+  reopenAc06Month,
+  saveAc06ReopenedRates,
   createAc06CostingGroup,
   createAc06SlocGroup,
   deleteAc06CostingGroup,
@@ -218,6 +221,10 @@ export default function SlocCostingGroupPage() {
   const [onlyStandalone, setOnlyStandalone] = useState(false);
   const [reportMonths, setReportMonths] = useState(AC06_FIRST_MONTH);
   const [busy, setBusy] = useState(false);
+  const [reopenReason, setReopenReason] = useState("");
+  const [reopenDialogOpen, setReopenDialogOpen] = useState(false);
+  const [editPickIds, setEditPickIds] = useState([]);
+  const [editEnabledIds, setEditEnabledIds] = useState([]);
 
   useEffect(() => {
     if (!companyId && runtimeContext?.selectedCompanyId)
@@ -306,6 +313,24 @@ export default function SlocCostingGroupPage() {
   const canRate = Boolean(permissions.can_rate);
   const canVerify = Boolean(permissions.can_verify);
   const canClose = Boolean(permissions.can_close);
+  // §147 Reopen Month
+  const canReopen = Boolean(permissions.can_reopen);
+  const canReopenEdit = Boolean(permissions.can_reopen_edit);
+  const isClosed = workspace.month?.status === "CLOSED";
+  const isReopened = Boolean(workspace.month?.is_reopened) && !isClosed;
+  const reopenEditing = isReopened && canReopenEdit;
+  const monthKey = `${month}-01`;
+  const nowIst = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const currentMonthKey = `${nowIst.getUTCFullYear()}-${String(nowIst.getUTCMonth() + 1).padStart(2, "0")}-01`;
+  const prevDate = new Date(Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth() - 1, 1));
+  const previousMonthKey = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, "0")}-01`;
+  const reopenWindowOk = monthKey === currentMonthKey || monthKey === previousMonthKey;
+  // A reopened month's rate inputs open only for rows the editor ticked and enabled.
+  const rowInputOpen = (row) =>
+    !isClosed &&
+    (isReopened
+      ? reopenEditing && editEnabledIds.includes(row.id)
+      : canRate);
   useEffect(() => {
     const group = slocGroups.find((entry) => entry.id === costingParentId);
     setCostingParentFgTypes(Array.isArray(group?.fg_types) ? group.fg_types : []);
@@ -731,6 +756,7 @@ export default function SlocCostingGroupPage() {
   }
 
   return (
+    <>
     <ErpMasterListTemplate
       eyebrow="AC06"
       title="Monthly Costing Rate Workspace"
@@ -754,7 +780,18 @@ export default function SlocCostingGroupPage() {
               },
             ]
           : []),
-        ...(canClose
+        ...(isClosed && canReopen && reopenWindowOk
+          ? [
+              {
+                key: "reopen-month",
+                label: "Reopen Month",
+                tone: "danger",
+                disabled: busy || !companyId,
+                onClick: () => setReopenDialogOpen(true),
+              },
+            ]
+          : []),
+        ...((isReopened ? canReopenEdit : canClose)
           ? [
               {
                 key: "close-month",
@@ -771,7 +808,7 @@ export default function SlocCostingGroupPage() {
                   });
                   if (!confirmed) return;
                   void withBusy(() =>
-                    closeAc06Month({
+                    (isReopened ? closeAc06ReopenedMonth : closeAc06Month)({
                       company_id: companyId,
                       rate_month: month,
                     }),
@@ -824,11 +861,13 @@ export default function SlocCostingGroupPage() {
               items={[
                 {
                   label: "Month",
-                  value: workspace.month?.status || "OPEN",
+                  value: isReopened ? "REOPENED" : workspace.month?.status || "OPEN",
                   className:
                     workspace.month?.status === "CLOSED"
                       ? "border-slate-300 bg-white text-slate-700"
-                      : "border-emerald-300 bg-emerald-50 text-emerald-800",
+                      : isReopened
+                        ? "border-amber-300 bg-amber-50 text-amber-800"
+                        : "border-emerald-300 bg-emerald-50 text-emerald-800",
                 },
                 {
                   label: "Access",
@@ -944,7 +983,47 @@ export default function SlocCostingGroupPage() {
                         Verify Selected
                       </button>
                     ) : null}
-                    {canRate ? (
+                    {reopenEditing ? (
+                      <button
+                        type="button"
+                        disabled={busy || editEnabledIds.length === 0}
+                        onClick={() =>
+                          void withBusy(async () => {
+                            await saveAc06ReopenedRates({
+                              company_id: companyId,
+                              rate_month: month,
+                              updates: visibleRateRows
+                                .filter((row) => editEnabledIds.includes(row.id))
+                                .map((row) => ({
+                                  line_id: row.id,
+                                  rate: rateDraft[row.id] ?? row.rate,
+                                  wastage_other_pct: wastageDraft[row.id] ?? row.wastage_other_pct,
+                                  ...(row.is_rate_split ? { effective_date: effectiveDateDraft[row.id] ?? row.effective_date } : {}),
+                                })),
+                            });
+                            setEditEnabledIds([]);
+                            setEditPickIds([]);
+                          })
+                        }
+                        className="border border-sky-700 bg-sky-100 px-3 py-1 text-xs font-semibold disabled:opacity-40"
+                      >
+                        Save
+                      </button>
+                    ) : null}
+                    {reopenEditing ? (
+                      <button
+                        type="button"
+                        disabled={busy || editPickIds.length === 0}
+                        onClick={() => {
+                          setEditEnabledIds((prev) => [...new Set([...prev, ...editPickIds])]);
+                          setEditPickIds([]);
+                        }}
+                        className="border border-amber-600 bg-amber-50 px-3 py-1 text-xs font-semibold disabled:opacity-40"
+                      >
+                        Enable Edit
+                      </button>
+                    ) : null}
+                    {canRate && !isReopened ? (
                       <button
                         type="button"
                         disabled={
@@ -1030,7 +1109,7 @@ export default function SlocCostingGroupPage() {
                       label: "",
                       width: "40px",
                       render: (row) =>
-                        canRate && workspace.month?.status !== "CLOSED" ? (
+                        canRate && !isClosed && (!isReopened || reopenEditing) ? (
                           row.is_rate_split ? (
                             <button
                               type="button"
@@ -1070,6 +1149,44 @@ export default function SlocCostingGroupPage() {
                           )
                         ) : null,
                     },
+                    ...(reopenEditing
+                      ? [
+                          (() => {
+                            const pickable = visibleRateRows
+                              .filter((row) => row.is_standalone || row.is_group_lead || row.is_rate_split)
+                              .map((row) => row.id)
+                              .filter((id) => !editEnabledIds.includes(id));
+                            return {
+                              key: "edit_pick",
+                              label: (
+                                <input
+                                  type="checkbox"
+                                  disabled={pickable.length === 0}
+                                  checked={pickable.length > 0 && pickable.every((id) => editPickIds.includes(id))}
+                                  onChange={(event) =>
+                                    setEditPickIds((prev) =>
+                                      event.target.checked
+                                        ? [...new Set([...prev, ...pickable])]
+                                        : prev.filter((id) => !pickable.includes(id)),
+                                    )
+                                  }
+                                  aria-label="Select all rows to edit"
+                                />
+                              ),
+                              width: "60px",
+                              render: (row) =>
+                                (row.is_standalone || row.is_group_lead || row.is_rate_split) ? (
+                                  <input
+                                    type="checkbox"
+                                    disabled={editEnabledIds.includes(row.id)}
+                                    checked={editPickIds.includes(row.id) || editEnabledIds.includes(row.id)}
+                                    onChange={() => toggle(editPickIds, row.id, setEditPickIds)}
+                                  />
+                                ) : null,
+                            };
+                          })(),
+                        ]
+                      : []),
                     {
                       key: "verify",
                       label: (
@@ -1130,8 +1247,7 @@ export default function SlocCostingGroupPage() {
                       label: "Rate",
                       width: "150px",
                       render: (row) =>
-                        canRate &&
-                        workspace.month?.status !== "CLOSED" &&
+                        rowInputOpen(row) &&
                         (row.is_standalone || row.is_group_lead || row.is_rate_split) ? (
                           <input
                             value={rateDraft[row.id] ?? row.rate ?? ""}
@@ -1154,8 +1270,7 @@ export default function SlocCostingGroupPage() {
                       label: "Wastage %/OTHER",
                       width: "130px",
                       render: (row) =>
-                        canRate &&
-                        workspace.month?.status !== "CLOSED" &&
+                        rowInputOpen(row) &&
                         (row.is_standalone || row.is_group_lead || row.is_rate_split) ? (
                           <input
                             value={wastageDraft[row.id] ?? row.wastage_other_pct ?? ""}
@@ -1178,7 +1293,7 @@ export default function SlocCostingGroupPage() {
                       width: "140px",
                       render: (row) =>
                         row.is_rate_split ? (
-                          canRate && workspace.month?.status !== "CLOSED" ? (
+                          rowInputOpen(row) ? (
                             <input
                               type="date"
                               min={month ? `${month}-01` : undefined}
@@ -1903,5 +2018,46 @@ export default function SlocCostingGroupPage() {
         ),
       }}
     />
+    {reopenDialogOpen ? (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40">
+        <div className="grid w-[420px] gap-3 border border-slate-300 bg-white p-5 shadow-lg">
+          <h3 className="text-sm font-semibold text-slate-900">Reopen {month}?</h3>
+          <input
+            autoFocus
+            value={reopenReason}
+            onChange={(event) => setReopenReason(event.target.value)}
+            placeholder="Reason"
+            className="h-10 border border-slate-300 px-3 text-sm"
+          />
+          <p className="text-xs text-slate-500">Posted costing is not recalculated. Later months are not re-carried.</p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setReopenDialogOpen(false)}
+              className="border border-slate-400 bg-white px-3 py-1 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy || !reopenReason.trim()}
+              onClick={() =>
+                void withBusy(async () => {
+                  await reopenAc06Month({ company_id: companyId, rate_month: month, reason: reopenReason.trim() });
+                  setReopenReason("");
+                  setReopenDialogOpen(false);
+                  setEditEnabledIds([]);
+                  setEditPickIds([]);
+                })
+              }
+              className="border border-rose-700 bg-rose-50 px-3 py-1 text-xs font-semibold disabled:opacity-40"
+            >
+              Reopen Month
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null}
+    </>
   );
 }

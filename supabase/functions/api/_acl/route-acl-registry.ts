@@ -314,6 +314,7 @@ const EXACT_ROUTE_ACL: Record<string, RouteAclMeta> = {
   // PO24 PO Status (Procurement menu, whoever holds Procurement access) and PO23 GRN Receiving Report (Receiving menu, everyone);
   // both handlers re-check every requested company against the caller's own company scope.
   "GET:/api/procurement/po-status-report":            { skipAcl: false, resourceCode: "PROC_PO_STATUS_REPORT", action: "VIEW" },
+  "GET:/api/procurement/po-item-stock-report":        { skipAcl: false, resourceCode: "PROC_PO_STATUS_REPORT", action: "VIEW" },
   "GET:/api/procurement/grn-receiving-report":        { skipAcl: false, resourceCode: "PROC_GRN_RECEIVING_REPORT", action: "VIEW" },
   // SO06 FG Movement Report -- everyone with a work context; every handler re-checks each requested company against the caller's own.
   "GET:/api/procurement/fg-movement-report":          { skipAcl: false, resourceCode: "PROC_FG_MOVEMENT_REPORT", action: "VIEW" },
@@ -404,6 +405,8 @@ const EXACT_ROUTE_ACL: Record<string, RouteAclMeta> = {
   "POST:/api/procurement/mts-plan/stroke-settings":  { skipAcl: false, resourceCode: "PROC_MTS_CUSTOMER_PLAN_MAINTAIN", action: "WRITE" },
   "POST:/api/procurement/mts-plan/historical-import/dry-run": { skipAcl: false, resourceCode: "PROC_HISTORICAL_OPERATIONS_IMPORT", action: "WRITE" },
   "POST:/api/procurement/mts-plan/historical-import/commit":  { skipAcl: false, resourceCode: "PROC_HISTORICAL_OPERATIONS_IMPORT", action: "WRITE" },
+  "GET:/api/procurement/material-requirement-by-group/options": { skipAcl: false, resourceCode: "PROC_MTS_MATERIAL_REQ_BY_GROUP", action: "VIEW" },
+  "POST:/api/procurement/material-requirement-by-group/report": { skipAcl: false, resourceCode: "PROC_MTS_MATERIAL_REQ_BY_GROUP", action: "VIEW" },
   "GET:/api/procurement/mts-requirement/access":         { skipAcl: false, resourceCode: "PROC_MTS_REQUIREMENT", action: "VIEW" },
   "GET:/api/procurement/mts-requirement/report":         { skipAcl: false, resourceCode: "PROC_MTS_REQUIREMENT", action: "VIEW" },
   "GET:/api/procurement/mts-requirement/policies":       { skipAcl: false, resourceCode: "PROC_MTS_REQUIREMENT", action: "VIEW" },
@@ -542,6 +545,10 @@ const EXACT_ROUTE_ACL: Record<string, RouteAclMeta> = {
   "POST:/api/production/ac06/rates/split/delete":    { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_RATE", action: "WRITE" },
   "POST:/api/production/ac06/verify":                { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_VERIFY", action: "WRITE" },
   "POST:/api/production/ac06/close":                 { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_CLOSE", action: "WRITE" },
+  "POST:/api/production/ac06/reopen":                { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_REOPEN", action: "WRITE" },
+  // Re-close of a reopened month: Director holds REOPEN:EDIT but no CLOSE grant.
+  "POST:/api/production/ac06/reopen/rates":         { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_REOPEN", action: "EDIT" },
+  "POST:/api/production/ac06/reopen/close":          { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_REOPEN", action: "EDIT" },
   "GET:/api/production/ac06/report":                 { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_GROUP", action: "VIEW" },
   "GET:/api/production/ac06/history":                { skipAcl: false, resourceCode: "ACC_SLOC_COSTING_GROUP", action: "VIEW" },
   // SO01 needs only the approved month labels while creating an order, not AC06 rates.
@@ -1011,6 +1018,12 @@ const PATTERN_ROUTE_ACL: PatternAclEntry[] = [
     methods: { POST: { skipAcl: false, resourceCode: "PROC_PO_CREATE", action: "EDIT" } },
   },
   {
+    // Reinstate is the inverse of cancel, so it carries the same grant (no new resource for ACL-MASTER to miss);
+    // the approval itself still goes through the ordinary PO approver chain.
+    pattern: /^\/api\/procurement\/purchase-orders\/[^/]+\/reinstate$/,
+    methods: { POST: { skipAcl: false, resourceCode: "PROC_PO_CREATE", action: "EDIT" } },
+  },
+  {
     pattern: /^\/api\/procurement\/purchase-orders\/[^/]+\/confirm$/,
     methods: { POST: { skipAcl: false, resourceCode: "PROC_PO_CREATE", action: "EDIT" } },
   },
@@ -1477,6 +1490,11 @@ const PATTERN_ROUTE_ACL: PatternAclEntry[] = [
   },
   {
     pattern: /^\/api\/procurement\/stos\/[^/]+\/cancel$/,
+    methods: { POST: { skipAcl: false, resourceCode: "PROC_STO_CREATE", action: "EDIT" } },
+  },
+  {
+    // Inverse of cancel: same grant, approval goes through the ordinary STO approver chain.
+    pattern: /^\/api\/procurement\/stos\/[^/]+\/reinstate$/,
     methods: { POST: { skipAcl: false, resourceCode: "PROC_STO_CREATE", action: "EDIT" } },
   },
   {

@@ -2144,7 +2144,7 @@ export async function gateReportHandler(
       allLines = await fetchInChunks<JsonRecord>(geIds, (chunk) => serviceRoleClient
         .schema("erp_procurement")
         .from("gate_entry_line")
-        .select("id, gate_entry_id, line_number, material_id, ge_qty, uom_code, gross_weight, net_weight")
+        .select("id, gate_entry_id, line_number, po_id, sto_id, material_id, ge_qty, uom_code, gross_weight, net_weight")
         .in("gate_entry_id", chunk));
     } catch {
       return procurementErrorResponse(req, ctx, "GATE_REPORT_LINE_FAILED", 500, "Unable to fetch gate entry lines.");
@@ -2223,23 +2223,33 @@ export async function gateReportHandler(
       return live.length > 0 ? live : all;
     };
 
-    // 6. Bulk resolve vendors / companies
+    // 6. Bulk resolve vendors / companies / PO + STO numbers
     const vendorIds = [...new Set(grnRows.map((g) => String(g.vendor_id ?? "")).filter(Boolean))];
     const companyIds = [...new Set(geList.map((g) => String(g.company_id ?? "")).filter(Boolean))];
+    const poIds = [...new Set(lines.map((l) => String(l.po_id ?? "")).filter(Boolean))];
+    const stoIds = [...new Set(lines.map((l) => String(l.sto_id ?? "")).filter(Boolean))];
     let vendors: JsonRecord[];
     let companies: JsonRecord[];
+    let poRows: JsonRecord[];
+    let stoRows: JsonRecord[];
     try {
-      [vendors, companies] = await Promise.all([
+      [vendors, companies, poRows, stoRows] = await Promise.all([
         fetchInChunks<JsonRecord>(vendorIds, (chunk) => serviceRoleClient.schema("erp_master").from("vendor_master")
           .select("id, vendor_code, vendor_name").in("id", chunk)),
         fetchInChunks<JsonRecord>(companyIds, (chunk) => serviceRoleClient.schema("erp_master").from("companies")
           .select("id, company_code, company_name").in("id", chunk)),
+        fetchInChunks<JsonRecord>(poIds, (chunk) => serviceRoleClient.schema("erp_procurement").from("purchase_order")
+          .select("id, po_number").in("id", chunk)),
+        fetchInChunks<JsonRecord>(stoIds, (chunk) => serviceRoleClient.schema("erp_procurement").from("stock_transfer_order")
+          .select("id, sto_number").in("id", chunk)),
       ]);
     } catch {
-      return procurementErrorResponse(req, ctx, "GATE_REPORT_MASTER_FAILED", 500, "Unable to fetch vendors / companies.");
+      return procurementErrorResponse(req, ctx, "GATE_REPORT_MASTER_FAILED", 500, "Unable to fetch vendors / companies / orders.");
     }
     const vendorMap = new Map(vendors.map((v) => [String(v.id), v]));
     const companyMap = new Map(companies.map((c) => [String(c.id), c]));
+    const poNumberMap = new Map(poRows.map((p) => [String(p.id), String(p.po_number ?? "")]));
+    const stoNumberMap = new Map(stoRows.map((o) => [String(o.id), String(o.sto_number ?? "")]));
 
     const items: JsonRecord[] = [];
     for (const line of lines) {
@@ -2269,6 +2279,8 @@ export async function gateReportHandler(
           ge_person_name: ge.person_name ?? null,
           vehicle_number: ge.vehicle_number ?? null,
           line_number: line.line_number,
+          // PO number; a plant-transfer (STO) line shows its STO number in the same column.
+          po_number: poNumberMap.get(String(line.po_id ?? "")) || stoNumberMap.get(String(line.sto_id ?? "")) || null,
           material_code: mat?.pace_code ?? null,
           material_name: mat?.material_name ?? null,
           material_type: mat?.material_type ?? null,

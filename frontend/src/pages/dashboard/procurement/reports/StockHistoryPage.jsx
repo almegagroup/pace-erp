@@ -43,6 +43,7 @@ const MATERIAL_TYPE_OPTIONS = ["RM", "PM", "INT", "SFG", "FG"].map((value) => ({
 // -> movement_type mapping itself lives in the DB (stock_history_bucket_map).
 const BUCKET_LABELS = {
   INWARD: "Inward",
+  PARTIAL_REV: "Partial Reversal",
   CONS: "Consumption",
   SALE_DISPATCH: "Sale / Dispatch",
   PID: "PID",

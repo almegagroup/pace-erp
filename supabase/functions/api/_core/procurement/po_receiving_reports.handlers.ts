@@ -69,6 +69,31 @@ export async function getPoStatusReportHandler(req: Request, ctx: Ctx): Promise<
   return okResponse({ rows: data ?? [] }, ctx.request_id, req);
 }
 
+// PO24 "Item Stock" tab: per company + item -- Current Stock, QA stock, In-transit, Open PO qty (no date range; items are picked).
+export async function getPoItemStockReportHandler(req: Request, ctx: Ctx): Promise<Response> {
+  const url = new URL(req.url);
+  const companyIds = [...new Set(url.searchParams.getAll("company_ids").flatMap((v) => v.split(",")).map(text).filter(Boolean))];
+  const materialIds = [...new Set(url.searchParams.getAll("material_ids").flatMap((v) => v.split(",")).map(text).filter(Boolean))];
+  if (companyIds.length === 0) return fail(req, ctx, "REPORT_COMPANY_REQUIRED", 400, "Select at least one company.");
+  if (materialIds.length === 0) return fail(req, ctx, "REPORT_ITEM_REQUIRED", 400, "Select at least one item.");
+  if (materialIds.length > 200) return fail(req, ctx, "REPORT_TOO_MANY_ITEMS", 400, "Select at most 200 items.");
+  for (const companyId of companyIds) {
+    try {
+      await assertCompanyScope(ctx, companyId);
+    } catch {
+      return fail(req, ctx, "COMPANY_SCOPE_VIOLATION", 403, "You do not have access to this company.");
+    }
+  }
+  const { data, error } = await serviceRoleClient.schema("erp_procurement").rpc("po_item_stock_report", {
+    p_company_ids: companyIds, p_material_ids: materialIds,
+  });
+  if (error) {
+    console.error("[po_item_stock_report] failed:", JSON.stringify(error));
+    return fail(req, ctx, "PO_ITEM_STOCK_REPORT_FAILED", 500, "Unable to load the item stock report.");
+  }
+  return okResponse({ rows: data ?? [] }, ctx.request_id, req);
+}
+
 export async function getGrnReceivingReportHandler(req: Request, ctx: Ctx): Promise<Response> {
   const params = await resolveParams(req, ctx);
   if ("error" in params) return params.error;

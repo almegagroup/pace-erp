@@ -439,6 +439,15 @@ export const OPERATION_SCREENS = Object.freeze({
     keepAlive: false,
   },
 
+  // PO25 Material Requirement by Group (read-only report, everyone within their company scope).
+  PROC_MTS_MATERIAL_REQ_BY_GROUP: {
+    screen_code: "PROC_MTS_MATERIAL_REQ_BY_GROUP",
+    route: "/dashboard/procurement/material-requirement-by-group",
+    universe: "ACL",
+    type: SCREEN_TYPE.FULL,
+    keepAlive: false,
+  },
+
   // Historical Operations Import. Separate authority from PO21; tx code POTMP.
   PROC_HISTORICAL_OPERATIONS_IMPORT: {
     screen_code: "PROC_HISTORICAL_OPERATIONS_IMPORT",

@@ -50,6 +50,7 @@ const COLUMN_DEFINITIONS = [
   TEXT_COLUMN("company_code", "Company", "90px"),
   TEXT_COLUMN("ge_type", "GE Type", "110px"),
   TEXT_COLUMN("ge_status", "Status", "100px"),
+  TEXT_COLUMN("po_number", "PO Number", "120px"),
   TEXT_COLUMN("vehicle_number", "Vehicle No.", "110px"),
   TEXT_COLUMN("ge_person_name", "GE Person Name", "140px"),
   TEXT_COLUMN("gex_person_name", "GEX Person Name", "140px"),

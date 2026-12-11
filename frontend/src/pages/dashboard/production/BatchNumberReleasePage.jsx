@@ -39,7 +39,7 @@ export default function BatchNumberReleasePage() {
 
   const batchNumbersQ = useQuery({
     queryKey: ["batch-number-release", effectiveCompanyId],
-    queryFn: () => listBatchNumbers({ company_id: effectiveCompanyId || undefined }),
+    queryFn: () => listBatchNumbers({ company_id: effectiveCompanyId || undefined, status: "VOIDED,RELEASED" }),
     select: (data) => Array.isArray(data) ? data : data?.data ?? [],
     enabled: Boolean(effectiveCompanyId),
     refetchInterval: 30000,

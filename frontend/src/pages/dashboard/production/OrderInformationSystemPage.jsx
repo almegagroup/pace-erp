@@ -159,6 +159,21 @@ const GRID_COLUMNS = [
       : <span className="text-slate-300">--</span>,
     copyValue: (r) => r.batch_number ? `${r.batch_number}${r.batch_number_source === "ORDER" ? " (Order batch)" : ""}` : "--",
   },
+  // PR19 partial-reversal trace. "Salvaged To" sits on the reversed batch's reversal rows;
+  // "Salvaged From" + "Salvage Qty" sit on the salvage batch's own item rows (a row is added
+  // there when the batch never consumed that item itself -- Posted Qty is blank on those).
+  { key: "salvaged_to_batch", label: "Salvaged To", width: "110px", render: (r) => r.salvaged_to_batch || <span className="text-slate-300">--</span>, copyValue: (r) => r.salvaged_to_batch || "", excelValue: (r) => r.salvaged_to_batch || "" },
+  { key: "salvaged_from_batch", label: "Salvaged From", width: "130px", render: (r) => r.salvaged_from_batch || <span className="text-slate-300">--</span>, copyValue: (r) => r.salvaged_from_batch || "", excelValue: (r) => r.salvaged_from_batch || "" },
+  {
+    key: "salvage_qty",
+    label: "Salvage Qty",
+    align: "right",
+    width: "100px",
+    render: (r) => (r.salvage_qty == null ? <span className="text-slate-300">--</span> : Number(r.salvage_qty).toLocaleString(undefined, { maximumFractionDigits: 3 })),
+    copyValue: (r) => (r.salvage_qty == null ? "" : String(r.salvage_qty)),
+    excelValue: (r) => (r.salvage_qty == null ? "" : Number(r.salvage_qty)),
+    numFmt: "0.000",
+  },
   {
     key: "reference_document_number",
     label: "Ref. Document",

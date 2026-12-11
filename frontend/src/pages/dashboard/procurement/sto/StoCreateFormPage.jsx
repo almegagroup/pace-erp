@@ -600,7 +600,7 @@ export default function StoCreateFormPage({ openingMode = false, fgMode = false 
         try {
           await confirmSTO(created?.id, { approval_required: false });
         } catch (confirmError) {
-          openScreen(OPERATION_SCREENS.PROC_STO_DETAIL.screen_code);
+          openScreen(OPERATION_SCREENS.PROC_STO_DETAIL.screen_code, { mode: "replace", context: { id: created.id } });
           navigate(`/dashboard/procurement/stos/${encodeURIComponent(created.id)}`);
           throw new Error(`STO ${created.sto_number} was saved as Draft. Confirm it from the detail page. ${confirmError.message}`);
         }
@@ -620,11 +620,15 @@ export default function StoCreateFormPage({ openingMode = false, fgMode = false 
       if (fgMode) {
         // FG STO is created by SO01/SO02 users, who have no PROC_STO_DETAIL access, and it is
         // already CREATED (auto-confirmed, no approval) -- land on the FG STO detail page.
-        openScreen(OPERATION_SCREENS.PROC_FG_STO_DETAIL.screen_code, { context: { id: created?.id } });
+        openScreen(OPERATION_SCREENS.PROC_FG_STO_DETAIL.screen_code, { mode: "replace", context: { id: created?.id } });
         navigate(`/dashboard/procurement/sales-orders/fg-sto/${encodeURIComponent(created?.id)}`);
         return;
       }
-      openScreen(OPERATION_SCREENS.PROC_STO_DETAIL.screen_code);
+      // The detail page reads the STO id from this screen context when the route still carries the
+      // literal ":id" (same as STOListPage) -- without it the detail opened as "unavailable". Replace
+      // (not push) the create screen so Back from the detail goes to the list instead of back into a
+      // finished create form.
+      openScreen(OPERATION_SCREENS.PROC_STO_DETAIL.screen_code, { mode: "replace", context: { id: created?.id } });
       navigate(`/dashboard/procurement/stos/${encodeURIComponent(created?.id)}`);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "PROCUREMENT_STO_CREATE_FAILED");

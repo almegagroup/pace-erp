@@ -377,6 +377,11 @@ export function cancelPurchaseOrder(id, data) {
   return fetchProcurement("POST", `/api/procurement/purchase-orders/${encodeURIComponent(id)}/cancel`, data);
 }
 
+// Reinstate a cancelled PO under the same number; it goes back through approval. Result carries reinstate_warnings.
+export function reinstatePurchaseOrder(id, data) {
+  return fetchProcurement("POST", `/api/procurement/purchase-orders/${encodeURIComponent(id)}/reinstate`, data);
+}
+
 export function knockOffPOLine(id, lineId, data) {
   return fetchProcurement(
     "POST",
@@ -763,6 +768,11 @@ export function updateSTO(id, data) {
 
 export function cancelSTO(id, data) {
   return fetchProcurement("POST", `/api/procurement/stos/${encodeURIComponent(id)}/cancel`, data);
+}
+
+// Reinstate a cancelled STO under the same number; it goes back through approval.
+export function reinstateSTO(id, data) {
+  return fetchProcurement("POST", `/api/procurement/stos/${encodeURIComponent(id)}/reinstate`, data);
 }
 
 export function knockOffSTOLine(id, lineId, data) {
@@ -1522,6 +1532,10 @@ export function getPoStatusReport(params) {
   return fetchProcurement("GET", "/api/procurement/po-status-report", undefined, params);
 }
 
+export function getPoItemStockReport(params) {
+  return fetchProcurement("GET", "/api/procurement/po-item-stock-report", undefined, params);
+}
+
 export function getGrnReceivingReport(params) {
   return fetchProcurement("GET", "/api/procurement/grn-receiving-report", undefined, params);
 }
@@ -1976,6 +1990,15 @@ export function createPrintLog(payload) {
 // plain objects without a `data`/`pagination` key, so read `.rows` directly.
 export function getMtsRequirementAccess(params) {
   return fetchProcurement("GET", "/api/procurement/mts-requirement/access", undefined, params);
+}
+
+// PO25 Material Requirement by Group. Both responses are plain objects (no `data`/`total` key), returned as-is.
+export function getMaterialReqOptions(params) {
+  return fetchProcurement("GET", "/api/procurement/material-requirement-by-group/options", undefined, params);
+}
+
+export function postMaterialReqReport(body) {
+  return fetchProcurement("POST", "/api/procurement/material-requirement-by-group/report", body);
 }
 
 export function getMtsRequirementReport(params) {

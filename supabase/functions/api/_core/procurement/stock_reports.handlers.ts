@@ -2875,7 +2875,7 @@ export async function listReservationsHandler(
 // stock_history_bucket_map table (data, not a TS CASE ladder) so a new
 // movement code only ever needs one INSERT there, never a code change here.
 const STOCK_HISTORY_BUCKET_ORDER = [
-  "INWARD", "CONS", "SALE_DISPATCH", "PID", "QA", "REJECT",
+  "INWARD", "PARTIAL_REV", "CONS", "SALE_DISPATCH", "PID", "QA", "REJECT",
   "RETURN", "RTV", "SCRAP", "REPROCESS", "TRANSFER",
 ] as const;
 

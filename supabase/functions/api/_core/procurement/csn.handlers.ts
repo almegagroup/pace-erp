@@ -1282,7 +1282,7 @@ export async function enrichTrackerRows(rows: CsnRow[]): Promise<CsnRow[]> {
       ? serviceRoleClient
         .schema("erp_procurement")
         .from("stock_transfer_order_line")
-        .select("id, sto_id, material_id, quantity, uom_code, payment_term_id, transfer_price, transfer_price_currency, currency_code")
+        .select("id, sto_id, material_id, quantity, uom_code, payment_term_id, transfer_price, transfer_price_currency, currency_code, expected_delivery_date")
         .in("sto_id", stoIds)
       : Promise.resolve({ data: [], error: null }),
     poLineIds.length
@@ -1403,11 +1403,22 @@ export async function enrichTrackerRows(rows: CsnRow[]): Promise<CsnRow[]> {
       return anchor ? addDays(anchor, creditDays) : null;
     })();
     const vendorCompany = companyMap.get(toTrimmedString(row.vendor_id)) as Record<string, unknown> | undefined;
-    const orderedQty = Number(poLine?.ordered_qty ?? row.po_qty ?? 0);
+    // A Distribution STO re-uses the sub-CSN (company/vendor flipped to the STO's) and keeps its
+    // po_id/po_line_id for audit, so po_line_id is set even though the quantity this CSN carries is
+    // the STO line's share (10 MT / 14 MT of a 24 MT PO), not the PO line's. Without this, every
+    // Distribution STO CSN showed the whole PO line quantity as Order/Balance.
+    const isStoCsn = Boolean(toTrimmedString(row.sto_id));
+    const usePoLineQty = Boolean(row.po_line_id) && !isStoCsn;
+    const orderedQty = isStoCsn
+      ? Number(stoLine?.quantity ?? row.po_qty ?? 0)
+      : Number(poLine?.ordered_qty ?? row.po_qty ?? 0);
     const activeDispatchQty = Number(poLineBalanceMap.get(toTrimmedString(row.po_line_id)) ?? 0);
-    const balanceQty = row.po_line_id
+    const balanceQty = usePoLineQty
       ? Number(Math.max(0, orderedQty - Number((poLine as Record<string, unknown> | undefined)?.knocked_off_qty ?? 0) - activeDispatchQty).toFixed(6))
-      : null;
+      // STO CSN: balance = STO qty not yet covered by a Delivery Order (DO sync keeps total_dispatch_qty).
+      : isStoCsn
+        ? Number(Math.max(0, orderedQty - Number(row.total_dispatch_qty ?? 0)).toFixed(6))
+        : null;
 
     return {
       ...row,
@@ -1441,7 +1452,7 @@ export async function enrichTrackerRows(rows: CsnRow[]): Promise<CsnRow[]> {
       // must always show the PO line's current ordered quantity after an
       // approved amendment, while `balance_qty` continues to be computed
       // from that same live line quantity.
-      order_qty: row.po_line_id ? orderedQty : row.po_qty,
+      order_qty: usePoLineQty || isStoCsn ? orderedQty : row.po_qty,
       po_rate: row.sto_id ? (stoLine?.transfer_price ?? null) : (poLine?.unit_rate ?? row.transfer_price ?? null),
       currency_code: row.sto_id ? (toTrimmedString(stoLine?.currency_code) || toTrimmedString(stoLine?.transfer_price_currency) || null) : (toTrimmedString(poLine?.currency_code) || null),
       balance_qty: balanceQty,
@@ -1470,7 +1481,10 @@ export async function enrichTrackerRows(rows: CsnRow[]): Promise<CsnRow[]> {
       mother_csn_display_number: mother?.csn_number
         ? `${mother?.mother_csn_id && !mother?.sto_id ? "Sub-CSN" : "CSN"}-${toTrimmedString(mother.csn_number)}`
         : null,
-      expected_delivery_date: po?.expected_delivery_date ?? null,
+      // STO CSNs have no PO: baseline delivery date is the STO line's own Expected Delivery Date.
+      expected_delivery_date: isStoCsn
+        ? (toTrimmedString(stoLine?.expected_delivery_date) || null)
+        : (po?.expected_delivery_date ?? null),
       ge_number: gateEntry?.ge_number ?? null,
       grn_number: grn?.grn_number ?? null,
       actual_arrival_date: row.gate_entry_date ?? row.ata_at_port ?? null,
