@@ -377,6 +377,11 @@ export function cancelPurchaseOrder(id, data) {
   return fetchProcurement("POST", `/api/procurement/purchase-orders/${encodeURIComponent(id)}/cancel`, data);
 }
 
+// Reinstate a cancelled PO under the same number; it goes back through approval. Result carries reinstate_warnings.
+export function reinstatePurchaseOrder(id, data) {
+  return fetchProcurement("POST", `/api/procurement/purchase-orders/${encodeURIComponent(id)}/reinstate`, data);
+}
+
 export function knockOffPOLine(id, lineId, data) {
   return fetchProcurement(
     "POST",
@@ -763,6 +768,11 @@ export function updateSTO(id, data) {
 
 export function cancelSTO(id, data) {
   return fetchProcurement("POST", `/api/procurement/stos/${encodeURIComponent(id)}/cancel`, data);
+}
+
+// Reinstate a cancelled STO under the same number; it goes back through approval.
+export function reinstateSTO(id, data) {
+  return fetchProcurement("POST", `/api/procurement/stos/${encodeURIComponent(id)}/reinstate`, data);
 }
 
 export function knockOffSTOLine(id, lineId, data) {

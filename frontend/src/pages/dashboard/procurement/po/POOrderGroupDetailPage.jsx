@@ -239,7 +239,7 @@ export default function POOrderGroupDetailPage() {
                   width: "150px",
                   render: (po) => (
                     <span className={`inline-flex rounded-full px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] bg-slate-100 text-slate-700`}>
-                      {po.status}
+                      {po.reinstate_pending === true ? `${po.status} · reinstate request` : po.status}
                     </span>
                   ),
                 },

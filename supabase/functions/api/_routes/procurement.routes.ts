@@ -409,6 +409,7 @@ import {
   approvePOHandler,
   approvePOOrderGroupHandler,
   cancelPOHandler,
+  reinstatePOHandler,
   confirmPOHandler,
   confirmPOOrderGroupHandler,
   createPOHandler,
@@ -559,6 +560,7 @@ import {
   approveSTOHandler,
   approveSTOAmendmentHandler,
   cancelSTOHandler,
+  reinstateSTOHandler,
   setStoCrcpHandler,
   setStoEffectiveDateHandler,
   amendSTOHandler,
@@ -1896,6 +1898,10 @@ export async function dispatchProcurementRoutes(
     return await cancelSTOHandler(req, ctx);
   }
 
+  if (/^\/api\/procurement\/stos\/[^/]+\/reinstate$/.test(pathname) && req.method === "POST") {
+    return await reinstateSTOHandler(req, ctx);
+  }
+
   if (/^\/api\/procurement\/stos\/[^/]+\/crcp$/.test(pathname) && req.method === "PATCH") {
     return await setStoCrcpHandler(req, ctx);
   }
@@ -1998,6 +2004,10 @@ export async function dispatchProcurementRoutes(
 
   if (/^\/api\/procurement\/purchase-orders\/[^/]+\/cancel$/.test(pathname) && req.method === "POST") {
     return await cancelPOHandler(req, ctx);
+  }
+
+  if (/^\/api\/procurement\/purchase-orders\/[^/]+\/reinstate$/.test(pathname) && req.method === "POST") {
+    return await reinstatePOHandler(req, ctx);
   }
 
   if (/^\/api\/procurement\/purchase-orders\/[^/]+\/lines\/[^/]+\/knock-off$/.test(pathname) && req.method === "POST") {

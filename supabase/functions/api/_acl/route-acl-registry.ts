@@ -1018,6 +1018,12 @@ const PATTERN_ROUTE_ACL: PatternAclEntry[] = [
     methods: { POST: { skipAcl: false, resourceCode: "PROC_PO_CREATE", action: "EDIT" } },
   },
   {
+    // Reinstate is the inverse of cancel, so it carries the same grant (no new resource for ACL-MASTER to miss);
+    // the approval itself still goes through the ordinary PO approver chain.
+    pattern: /^\/api\/procurement\/purchase-orders\/[^/]+\/reinstate$/,
+    methods: { POST: { skipAcl: false, resourceCode: "PROC_PO_CREATE", action: "EDIT" } },
+  },
+  {
     pattern: /^\/api\/procurement\/purchase-orders\/[^/]+\/confirm$/,
     methods: { POST: { skipAcl: false, resourceCode: "PROC_PO_CREATE", action: "EDIT" } },
   },
@@ -1484,6 +1490,11 @@ const PATTERN_ROUTE_ACL: PatternAclEntry[] = [
   },
   {
     pattern: /^\/api\/procurement\/stos\/[^/]+\/cancel$/,
+    methods: { POST: { skipAcl: false, resourceCode: "PROC_STO_CREATE", action: "EDIT" } },
+  },
+  {
+    // Inverse of cancel: same grant, approval goes through the ordinary STO approver chain.
+    pattern: /^\/api\/procurement\/stos\/[^/]+\/reinstate$/,
     methods: { POST: { skipAcl: false, resourceCode: "PROC_STO_CREATE", action: "EDIT" } },
   },
   {

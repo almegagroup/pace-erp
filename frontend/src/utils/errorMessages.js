@@ -1,4 +1,9 @@
 export const ERROR_MESSAGES = {
+  PO_REINSTATE_BLOCKED: "This purchase order cannot be reinstated - it must be cancelled, have no receipt against it, and no reinstate request already pending.",
+  PO_REINSTATE_REASON_REQUIRED: "Enter a reason to reinstate this purchase order.",
+  STO_REINSTATE_BLOCKED: "This stock transfer cannot be reinstated - it must be cancelled, have no active delivery order, and no reinstate request already pending.",
+  STO_REINSTATE_NOT_SUPPORTED: "A consignment-distribution STO cannot be reinstated - create a new STO instead.",
+  STO_REINSTATE_REASON_REQUIRED: "Enter a reason to reinstate this stock transfer.",
   GE_ID_REQUIRED: "Gate entry ID is missing.",
   GE_NOT_OPEN: "This gate entry cannot be modified - it is no longer open.",
   GE_ALREADY_PRUNED: "This gate entry has already been pruned.",
