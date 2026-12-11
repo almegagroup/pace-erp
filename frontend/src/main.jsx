@@ -34,6 +34,7 @@ import {
 import { validateScreenRegistry } from "./navigation/screenRules.js";
 import { enableBackGuard } from "./navigation/backGuardEngine.js";
 import { enableKeyboardIntentEngine } from "./navigation/keyboardIntentEngine.js";
+import { enableNumberInputGuard } from "./shared/numberInputGuard.js";
 import {
   getScreenForRoute,
   initNavigation,
@@ -49,6 +50,7 @@ const CLIENT_SHELL_REFRESH_KEY = "__PACE_CLIENT_SHELL_REFRESHED__";
 validateScreenRegistry();
 enableBackGuard();
 enableKeyboardIntentEngine();
+enableNumberInputGuard();
 /*
 ============================================================
 TEMP_UI_BOOT_PATCH
