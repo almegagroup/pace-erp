@@ -272,8 +272,10 @@ function buildColumnDefs() {
     { key: "order_qty", label: "Order Qty", width: "110px" },
     { key: "balance_qty", label: "Balance Qty", width: "110px" },
     { key: "dispatch_qty", label: "Dispatch Qty", width: "110px" },
-    { key: "base_uom_code", label: "Base UOM", width: "100px" },
+    // Order/Balance/Dispatch Qty are all in the PO (order) UoM, so that unit sits right
+    // beside them; the material's base (stock) UoM is a separate reference column after it.
     { key: "po_uom_code", label: "Order UOM", width: "100px" },
+    { key: "base_uom_code", label: "Stock (Base) UOM", width: "120px" },
     { key: "po_rate", label: "PO Rate", width: "100px" },
     { key: "currency_code", label: "Currency", width: "90px" },
     { key: "cha_name", label: "CHA", width: "160px" },
