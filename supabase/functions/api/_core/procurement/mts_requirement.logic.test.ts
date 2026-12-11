@@ -1037,6 +1037,17 @@ Deno.test("PO22 display unit: Material Settings Order UoM first, then a vendor O
   if (displayUnitOf(material, "DRUM", ["LTR"]) !== null) throw new Error("a unit without a verified conversion is never shown");
 });
 
+Deno.test("PO22 display unit: a real PO-line UoM is the last resort when the vendor Supply UoM is the base unit", () => {
+  // Ribbon: base MTR, vendor card Supply UoM wrongly = MTR, but POs are raised in NOS (1 NOS = 300 MTR).
+  const ribbon = { material_id: "R", material_type: "PM", base_uom_code: "MTR", status: "ACTIVE", to_base_factors: { NOS: 300 } };
+  const viaPo = displayUnitOf(ribbon, null, ["MTR"], ["NOS"]);
+  if (viaPo?.uom_code !== "NOS" || viaPo.base_per_unit !== 300) throw new Error(`PO-line UoM must fill in: ${JSON.stringify(viaPo)}`);
+  if (displayUnitOf(ribbon, null, ["MTR"], []) !== null) throw new Error("no PO UoM and no order unit: stays base");
+  if (displayUnitOf(ribbon, null, [], ["ROLL"]) !== null) throw new Error("a PO UoM without a verified conversion is never shown");
+  const vendorFirst = displayUnitOf({ ...ribbon, to_base_factors: { NOS: 300, BOX: 3000 } }, null, ["BOX"], ["NOS"]);
+  if (vendorFirst?.uom_code !== "BOX") throw new Error("a vendor/master order UoM still beats the PO-line fallback");
+});
+
 Deno.test("PO22 vendor Order UoM: Supply UoM wins, otherwise MM03 default vendor UoM", () => {
   const options = [{ uom_code: "PKT", is_default: true }, { uom_code: "BOX", is_default: false }];
   if (preferredVendorOrderUom("BAG", options) !== "BAG") throw new Error("explicit Supply UoM must win");

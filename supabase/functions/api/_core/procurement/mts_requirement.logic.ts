@@ -642,11 +642,18 @@ export function preferredVendorOrderUom(
  * UoM (first with a verified conversion, in code order), else none = base UoM. Only a unit with a
  * fixed master conversion counts, so a displayed number always converts back exactly.
  */
-export function displayUnitOf(material: MaterialInfo | undefined, policyOrderUom: string | null | undefined, vendorSupplyUoms: readonly (string | null | undefined)[]): DisplayUnit | null {
+export function displayUnitOf(
+  material: MaterialInfo | undefined,
+  policyOrderUom: string | null | undefined,
+  vendorSupplyUoms: readonly (string | null | undefined)[],
+  /** UoMs of this material's real PO lines, newest first: the last resort when no master names a usable order unit (a vendor card whose Supply UoM is the base unit itself). */
+  poLineUoms: readonly (string | null | undefined)[] = [],
+): DisplayUnit | null {
   if (!material) return null;
   const base = String(material.base_uom_code ?? "").toUpperCase();
   const vendorUnits = [...new Set(vendorSupplyUoms.map((u) => String(u ?? "").trim().toUpperCase()).filter(Boolean))].sort();
-  for (const raw of [policyOrderUom, ...vendorUnits]) {
+  const poUnits = [...new Set(poLineUoms.map((u) => String(u ?? "").trim().toUpperCase()).filter(Boolean))];
+  for (const raw of [policyOrderUom, ...vendorUnits, ...poUnits]) {
     const unit = String(raw ?? "").trim().toUpperCase();
     if (!unit || unit === base) continue;
     const factor = material.to_base_factors[unit];

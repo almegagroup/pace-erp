@@ -17,7 +17,8 @@ import ErpEntryFormTemplate from "../../../../components/templates/ErpEntryFormT
 import { openScreen, popScreen } from "../../../../navigation/screenStackEngine.js";
 import { OPERATION_SCREENS } from "../../../../navigation/screens/projects/operationModule/operationScreens.js";
 import { CURRENCY_OPTIONS } from "../../../../data/currencyOptions.js";
-import { createVendorMaterialInfo, listMappedMaterialIdsForVendor } from "../omApi.js";
+import { createVendorMaterialInfo, listMappedMaterialIdsForVendor, listMaterialUomConversions } from "../omApi.js";
+import { factorMismatch, masterFactorOf, unconfirmedMismatches } from "./aslUomFactor.js";
 import { usePaymentTermOptionsQuery } from "../../../../hooks/queries/useProcurementMasterQueries.js";
 import {
   MASTER_PICKER_FETCH_LIMIT,
@@ -27,7 +28,8 @@ import {
 } from "../../../../hooks/queries/useOmMasterQueries.js";
 
 function makeUomRow() {
-  return { key: crypto.randomUUID(), uom_code: "", conversion_factor: "1", is_default: false };
+  // No silent factor: a blank is filled from the Material Master conversion once a UoM is picked.
+  return { key: crypto.randomUUID(), uom_code: "", conversion_factor: "", is_default: false, confirmed: false };
 }
 
 function makeCurrencyRow() {
@@ -71,6 +73,16 @@ export default function AslCreatePage() {
     () => new Set(Array.isArray(mappedMaterialsQuery.data?.data) ? mappedMaterialsQuery.data.data : []),
     [mappedMaterialsQuery.data]
   );
+  const conversionsQuery = useQuery({
+    queryKey: ["om", "material-uom-conversions", form.material_id],
+    queryFn: () => listMaterialUomConversions(form.material_id),
+    enabled: Boolean(form.material_id),
+  });
+  const masterConversions = useMemo(
+    () => (Array.isArray(conversionsQuery.data?.data) ? conversionsQuery.data.data : []),
+    [conversionsQuery.data]
+  );
+  const baseUomCode = materials.find((entry) => entry.id === form.material_id)?.base_uom_code ?? "";
   const loading =
     vendorQuery.isLoading ||
     materialQuery.isLoading ||
@@ -92,9 +104,32 @@ export default function AslCreatePage() {
     setForm((current) => ({ ...current, [key]: value }));
   }
 
+  // Picking a UoM prefills the Material Master factor; editing the factor needs a fresh confirmation.
   function updateUomRow(key, field, value) {
-    setUomRows((rows) => rows.map((row) => (row.key === key ? { ...row, [field]: value } : row)));
+    setUomRows((rows) => rows.map((row) => {
+      if (row.key !== key) return row;
+      if (field === "uom_code") {
+        const master = masterFactorOf(masterConversions, value, baseUomCode);
+        return { ...row, uom_code: value, conversion_factor: master === null ? "" : String(master), confirmed: false };
+      }
+      return { ...row, [field]: value, ...(field === "conversion_factor" ? { confirmed: false } : {}) };
+    }));
   }
+
+  // Conversions arrive after the UoM was picked (or the material changed): fill rows still blank.
+  useEffect(() => {
+    setUomRows((rows) => {
+      let changed = false;
+      const next = rows.map((row) => {
+        if (!row.uom_code || String(row.conversion_factor).trim() !== "") return row;
+        const master = masterFactorOf(masterConversions, row.uom_code, baseUomCode);
+        if (master === null) return row;
+        changed = true;
+        return { ...row, conversion_factor: String(master) };
+      });
+      return changed ? next : rows;
+    });
+  }, [masterConversions, baseUomCode]);
 
   function updateCurrencyRow(key, field, value) {
     setCurrencyRows((rows) => rows.map((row) => (row.key === key ? { ...row, [field]: value } : row)));
@@ -109,9 +144,17 @@ export default function AslCreatePage() {
       setError("OM_VMI_CREATE_FAILED");
       return;
     }
+    if (uomRows.some((row) => row.uom_code && !(Number(row.conversion_factor) > 0))) {
+      setError("Enter a conversion factor greater than 0 for every UOM row (1 UOM = ___ base UOM).");
+      return;
+    }
     const validUoms = uomRows.filter((row) => row.uom_code && Number(row.conversion_factor) > 0);
     if (validUoms.length === 0) {
       setError("OM_INVALID_UOM");
+      return;
+    }
+    if (unconfirmedMismatches(uomRows, masterConversions, baseUomCode).length > 0) {
+      setError("A conversion factor differs from the Material Master. Tick \"Yes, this vendor's pack is different\" on each highlighted row, or correct it.");
       return;
     }
     const validCurrencies = currencyRows.filter((row) => row.currency_code);
@@ -257,7 +300,9 @@ export default function AslCreatePage() {
                   + Add UOM
                 </button>
               </div>
-              {uomRows.map((row) => (
+              {uomRows.map((row) => {
+                const mismatch = factorMismatch(row, masterConversions, baseUomCode);
+                return (
                 <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] items-center gap-2">
                   <select
                     value={row.uom_code}
@@ -297,8 +342,22 @@ export default function AslCreatePage() {
                   >
                     Remove
                   </button>
+                  {mismatch ? (
+                    <div className="col-span-4 border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                      Material Master: 1 {row.uom_code} = {mismatch.master} {baseUomCode}. You entered {mismatch.entered}.
+                      <label className="ml-3 inline-flex items-center gap-1 font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={row.confirmed === true}
+                          onChange={(event) => updateUomRow(row.key, "confirmed", event.target.checked)}
+                        />
+                        Yes, this vendor's pack is different
+                      </label>
+                    </div>
+                  ) : null}
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="grid gap-2 border border-slate-200 bg-slate-50 p-3">

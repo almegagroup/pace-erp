@@ -1263,13 +1263,39 @@ export async function loadVendorSupplyUoms(companyId: string, materialIds: strin
   return result;
 }
 
+/**
+ * UoMs this company's real (non-cancelled) PO lines used per material, newest first. Last-resort
+ * display unit: a vendor card can carry the base unit as its Supply UoM (e.g. ribbon MTR) while the
+ * PO is raised in NOS; the planner must then show NOS, the unit the buyer actually orders in.
+ */
+export async function loadLatestPoUoms(companyId: string, materialIds: string[]): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>();
+  if (materialIds.length === 0) return result;
+  const lines = await fetchInChunks<JsonRecord>(materialIds, (chunk) => serviceRoleClient.schema("erp_procurement")
+    .from("purchase_order_line").select("material_id, po_id, po_uom_code, created_at, line_status").in("material_id", chunk));
+  const live = lines.filter((line) => text(line.po_uom_code) && text(line.line_status).toUpperCase() !== "CANCELLED");
+  const poIds = unique(live.map((line) => text(line.po_id)));
+  const poRows = poIds.length === 0 ? [] : await fetchInChunks<JsonRecord>(poIds, (chunk) => serviceRoleClient.schema("erp_procurement")
+    .from("purchase_order").select("id, company_id").in("id", chunk));
+  const ownPos = new Set(poRows.filter((po) => text(po.company_id) === companyId).map((po) => text(po.id)));
+  const newestFirst = live.filter((line) => ownPos.has(text(line.po_id))).sort((a, b) => text(b.created_at).localeCompare(text(a.created_at)));
+  for (const line of newestFirst) {
+    const id = text(line.material_id);
+    const unit = text(line.po_uom_code).toUpperCase();
+    const list = result.get(id) ?? [];
+    if (!list.includes(unit)) result.set(id, [...list, unit]);
+  }
+  return result;
+}
+
 /** material_id → display unit (only materials that have one; the rest show in base UoM). */
 export function buildDisplayUnits(
   ids: readonly string[], materials: ReadonlyMap<string, MaterialInfo>, policyOrderUom: (id: string) => string | null | undefined, supplyUoms: ReadonlyMap<string, readonly string[]>,
+  poUoms: ReadonlyMap<string, readonly string[]> = new Map(),
 ): Record<string, DisplayUnit> {
   const out: Record<string, DisplayUnit> = {};
   for (const id of ids) {
-    const unit = displayUnitOf(materials.get(id), policyOrderUom(id), supplyUoms.get(id) ?? []);
+    const unit = displayUnitOf(materials.get(id), policyOrderUom(id), supplyUoms.get(id) ?? [], poUoms.get(id) ?? []);
     if (unit) out[id] = unit;
   }
   return out;
@@ -1302,12 +1328,13 @@ export async function getMtsRequirementReportHandler(req: Request, ctx: ReqHandl
       ...row.stock.required_locations, ...row.stock.other_locations, ...row.pools.map((p) => p.storage_location_id),
     ]));
     const groupIds = unique([...output.rows.flatMap((row) => row.pools.map((p) => p.group_id)), ...output.groups.map((g) => g.group_id)]);
-    const [locationLabels, groupRows, policyUsers, supplyUoms] = await Promise.all([
+    const [locationLabels, groupRows, policyUsers, supplyUoms, poUoms] = await Promise.all([
       loadLocationLabels(locationIds),
       groupIds.length === 0 ? Promise.resolve([] as JsonRecord[]) : fetchInChunks<JsonRecord>(groupIds, (chunk) => serviceRoleClient
         .schema("erp_master").from("material_category_group").select("id, group_code, group_name").in("id", chunk)),
       resolveUserDisplayNames(policyLoad.raw.map((r) => text(r.created_by))),
       loadVendorSupplyUoms(companyId, output.rows.map((row) => row.material_id)),
+      loadLatestPoUoms(companyId, output.rows.map((row) => row.material_id)),
     ]);
     const groupLabel = new Map(groupRows.map((g) => [text(g.id), [text(g.group_code), text(g.group_name)].filter(Boolean).join(" — ")]));
     const nameOf = (id: string) => text(materialRows.get(id)?.material_name) || "—";
@@ -1451,7 +1478,7 @@ export async function getMtsRequirementReportHandler(req: Request, ctx: ReqHandl
       },
       demand_version: { demand_at: demandAt, label: demandAt ? `Plan as at ${demandAt}` : "Current effective plan" },
       // Owner 2026-10-26: every quantity is shown in this unit (Order UoM); absent = base UoM.
-      display_units: buildDisplayUnits(output.rows.map((row) => row.material_id), materials, (id) => output.rows.find((row) => row.material_id === id)?.policy?.order_uom_code, supplyUoms),
+      display_units: buildDisplayUnits(output.rows.map((row) => row.material_id), materials, (id) => output.rows.find((row) => row.material_id === id)?.policy?.order_uom_code, supplyUoms, poUoms),
       provenance: {
         calculated_at: new Date().toISOString(),
         source_fingerprint: fingerprint,
