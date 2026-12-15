@@ -1505,7 +1505,7 @@ export async function listGRNsHandler(
 
     let query = serviceRoleClient
       .schema("erp_procurement").from("goods_receipt")
-      .select("id, grn_number, grn_date, status, company_id, vendor_id, gate_entry_id, gate_entry_line_id, source_gate_entry_line_id, material_id, received_qty, uom_code, po_id, invoice_number, invoice_date, transporter_id, lr_number, lr_date", { count: "exact" })
+      .select("id, grn_number, grn_date, status, company_id, vendor_id, gate_entry_id, gate_entry_line_id, source_gate_entry_line_id, material_id, received_qty, uom_code, po_id, invoice_number, invoice_date, transporter_id, lr_number, lr_date, rst_number", { count: "exact" })
       .order("grn_date", { ascending: false })
       // Tie-break: callers page through this list (limit/offset); without a unique second key, rows that share a
       // grn_date can repeat or vanish between pages.
@@ -1608,6 +1608,7 @@ export async function listGRNsHandler(
         transporter_name: transporter?.transporter_name ?? null,
         lr_number: r.lr_number ?? null,
         lr_date: r.lr_date ?? null,
+        rst_number: r.rst_number ?? null,
       };
     });
 
@@ -1645,7 +1646,7 @@ export async function getGrnReportHandler(
     for (let from = 0; ; from += 1000) {
       let query = serviceRoleClient
         .schema("erp_procurement").from("goods_receipt")
-        .select("id, grn_number, grn_date, status, company_id, vendor_id, gate_entry_id, gate_entry_line_id, source_gate_entry_line_id, material_id, received_qty, uom_code, invoice_number, invoice_date, transporter_id, lr_number, lr_date")
+        .select("id, grn_number, grn_date, status, company_id, vendor_id, gate_entry_id, gate_entry_line_id, source_gate_entry_line_id, material_id, received_qty, uom_code, invoice_number, invoice_date, transporter_id, lr_number, lr_date, rst_number")
         .order("grn_date", { ascending: false })
         .order("id", { ascending: true });
       if (companyId) query = query.eq("company_id", companyId);
@@ -1733,6 +1734,7 @@ export async function getGrnReportHandler(
         transporter_name: transporter?.transporter_name ?? null,
         lr_number: row.lr_number ?? null,
         lr_date: row.lr_date ?? null,
+        rst_number: row.rst_number ?? null,
       };
     });
 
@@ -2131,6 +2133,8 @@ export async function listGrnInvoiceMappingCandidatesHandler(
         sto_number: sto?.sto_number ?? null,
         vehicle_number: gateEntry?.vehicle_number ?? null,
         bulk_challan_number: g.bulk_challan_number ?? null,
+        rst_number: g.rst_number ?? null,
+        lr_number: g.lr_number ?? null,
         bulk_container_number: g.bulk_container_number ?? null,
         bulk_ewaybill_number: g.bulk_ewaybill_number ?? null,
         physical_container_number: g.physical_container_number ?? null,

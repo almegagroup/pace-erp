@@ -303,6 +303,7 @@ function buildColumnDefs() {
     { key: "last_mile_transporter_name", label: "Last Mile Transporter", width: "160px" },
     { key: "lr_date", label: "LR Date", width: "120px" },
     { key: "lr_number", label: "LR Number", width: "130px" },
+    { key: "rst_number", label: "RST Number", width: "110px" },
     { key: "gate_entry_number", label: "GE Number", width: "120px" },
     { key: "gate_entry_date", label: "GE Date", width: "120px" },
     { key: "grn_number", label: "GRN Number", width: "130px" },

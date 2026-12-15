@@ -28,6 +28,7 @@ const CHECK_LABEL = {
   LR_REUSED: "LR used twice",
   IBN_REUSED: "IBN used twice",
   INVOICE_DATE_NOT_DO_DATE: "Invoice Date ≠ DO Date",
+  TALLY_DATE_NOT_TODAY: "Tally date not today",
   LR_BEFORE_DO: "LR before DO",
   DISPATCH_BEFORE_LR: "Dispatch before LR",
   TRUCK_TWO_TRANSPORTERS: "Truck under 2 transporters",

@@ -153,6 +153,8 @@ export default function GateEntryListPage() {
                   { key: "ge_number", label: "GE Number", width: "130px" },
                   { key: "ge_date", label: "Entry Date", width: "110px" },
                   { key: "vehicle_number", label: "Vehicle", width: "130px" },
+                  { key: "rst_number", label: "RST No.", width: "110px", render: (row) => row.rst_number || "—" },
+                  { key: "lr_number", label: "LR No.", width: "120px", render: (row) => row.lr_number || "—" },
                   {
                     key: "status",
                     label: "Status",

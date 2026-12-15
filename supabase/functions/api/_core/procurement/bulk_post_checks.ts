@@ -15,6 +15,7 @@
 
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
+import { todayIsoInKolkata } from "../../_shared/dateUtils.ts";
 
 type JsonRecord = Record<string, unknown>;
 const text = (value: unknown) => String(value ?? "").trim();
@@ -124,6 +125,25 @@ export async function computeBulkPostChecks(companyId: string, docs: JsonRecord[
       const labels = [...others.map(doLabel), ...invoiceOthers.map((row) => `Invoice ${text(row.invoice_number)}`)];
       if (labels.length) addCheck(checks, entry.id, "IBN_REUSED", `Inbound Number ${entry.inbound_number} is also on ${[...new Set(labels)].join(", ")}`);
     }
+  }
+
+  // ---- Posting day rule: Tally Invoice Date must be today -----------------
+  // Bulk Post rejects (PGI_BACKFILL_WINDOW_CLOSED_DATE_MISMATCH) any DO whose Tally Invoice Date
+  // is not today, unless one of its lines is an Urgent Dispatch (urgent_dispatch_decision = YES).
+  // Flag it here so the user fixes the date before clicking Post, not after it silently fails.
+  const todayIso = todayIsoInKolkata();
+  const staleDateDos = queueDos.filter((entry) => entry.tally_invoice_date && entry.tally_invoice_date !== todayIso);
+  const urgentDcIds = new Set<string>();
+  if (staleDateDos.length) {
+    const urgentRows = await fetchInChunks<JsonRecord>(staleDateDos.map((entry) => entry.id), (chunk) =>
+      serviceRoleClient.schema("erp_procurement").from("delivery_challan_line")
+        .select("dc_id").eq("urgent_dispatch_decision", "YES").in("dc_id", chunk));
+    for (const row of urgentRows) urgentDcIds.add(text(row.dc_id));
+  }
+  for (const entry of staleDateDos) {
+    if (urgentDcIds.has(entry.id)) continue;
+    addCheck(checks, entry.id, "TALLY_DATE_NOT_TODAY",
+      `Tally Invoice Date ${entry.tally_invoice_date} is not today (${todayIso}). Posting will be rejected: correct the date to today, or mark the line Urgent Dispatch.`);
   }
 
   // ---- Dates that contradict each other ----------------------------------

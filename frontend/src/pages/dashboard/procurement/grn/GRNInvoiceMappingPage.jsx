@@ -40,6 +40,8 @@ const PENDING_COLUMNS = [
     filterValue: (row) => row.po_number || row.sto_number || "—",
   },
   { key: "vehicle_number", label: "Truck Number", width: "130px", render: (row) => row.vehicle_number || "—" },
+  { key: "rst_number", label: "RST Number", width: "110px", render: (row) => row.rst_number || "—" },
+  { key: "lr_number", label: "LR Number", width: "120px", render: (row) => row.lr_number || "—" },
   { key: "bulk_container_number", label: "Container Number", width: "150px", render: (row) => row.bulk_container_number || "—" },
   { key: "bulk_challan_number", label: "Delivery Challan Number", width: "180px", render: (row) => row.bulk_challan_number || "—" },
 ];

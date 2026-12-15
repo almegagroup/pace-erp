@@ -1164,21 +1164,29 @@ export async function listGateEntriesHandler(
       const { data: lineAgg } = await serviceRoleClient
         .schema("erp_procurement")
         .from("gate_entry_line")
-        .select("gate_entry_id, ge_qty")
+        .select("gate_entry_id, ge_qty, rst_number, bulk_lr_number")
         .in("gate_entry_id", geIds);
 
-      const aggMap = new Map<string, { num_lines: number; total_qty: number }>();
+      const aggMap = new Map<string, { num_lines: number; total_qty: number; rst: Set<string>; lr: Set<string> }>();
       for (const line of (lineAgg ?? []) as JsonRecord[]) {
         const geid = String(line.gate_entry_id);
-        const existing = aggMap.get(geid) ?? { num_lines: 0, total_qty: 0 };
+        const existing = aggMap.get(geid) ?? { num_lines: 0, total_qty: 0, rst: new Set<string>(), lr: new Set<string>() };
         existing.num_lines += 1;
         existing.total_qty += Number(line.ge_qty ?? 0);
+        const rst = toTrimmedString(line.rst_number); if (rst) existing.rst.add(rst);
+        const lr = toTrimmedString(line.bulk_lr_number); if (lr) existing.lr.add(lr);
         aggMap.set(geid, existing);
       }
 
       items = rows.map((r) => {
-        const agg = aggMap.get(String((r as JsonRecord).id)) ?? { num_lines: 0, total_qty: 0 };
-        return { ...(r as JsonRecord), num_lines: agg.num_lines, total_qty: Number(agg.total_qty.toFixed(6)) };
+        const agg = aggMap.get(String((r as JsonRecord).id));
+        return {
+          ...(r as JsonRecord),
+          num_lines: agg?.num_lines ?? 0,
+          total_qty: Number((agg?.total_qty ?? 0).toFixed(6)),
+          rst_number: agg && agg.rst.size ? [...agg.rst].join(", ") : null,
+          lr_number: agg && agg.lr.size ? [...agg.lr].join(", ") : null,
+        };
       });
     }
 
@@ -2144,7 +2152,7 @@ export async function gateReportHandler(
       allLines = await fetchInChunks<JsonRecord>(geIds, (chunk) => serviceRoleClient
         .schema("erp_procurement")
         .from("gate_entry_line")
-        .select("id, gate_entry_id, line_number, po_id, sto_id, material_id, ge_qty, uom_code, gross_weight, net_weight")
+        .select("id, gate_entry_id, line_number, po_id, sto_id, material_id, ge_qty, uom_code, gross_weight, net_weight, rst_number, bulk_lr_number")
         .in("gate_entry_id", chunk));
     } catch {
       return procurementErrorResponse(req, ctx, "GATE_REPORT_LINE_FAILED", 500, "Unable to fetch gate entry lines.");
@@ -2189,7 +2197,7 @@ export async function gateReportHandler(
     // source_gate_entry_line_id (gate_entry_line_id is NULL on the split
     // children), so both columns are read -- reading only gate_entry_line_id
     // dropped every split child (e.g. a Fine Sand truck carrying several invoices).
-    const GRN_SELECT = "id, gate_entry_line_id, source_gate_entry_line_id, grn_number, grn_date, vendor_id, invoice_number, status, received_qty";
+    const GRN_SELECT = "id, gate_entry_line_id, source_gate_entry_line_id, grn_number, grn_date, vendor_id, invoice_number, status, received_qty, lr_number";
     let grnDirect: JsonRecord[];
     let grnSplitChildren: JsonRecord[];
     try {
@@ -2288,6 +2296,9 @@ export async function gateReportHandler(
           uom_code: line.uom_code,
           gross_weight: line.gross_weight ?? null,
           net_weight: line.net_weight ?? null,
+          // Weighbridge RST of the line; LR from the line (bulk) or, failing that, the GRN's own LR.
+          rst_number: toTrimmedString(line.rst_number) || null,
+          lr_number: toTrimmedString(line.bulk_lr_number) || toTrimmedString(grn ? (grn as JsonRecord).lr_number : "") || null,
           vendor_code: vendor?.vendor_code ?? null,
           vendor_name: vendor?.vendor_name ?? null,
           grn_number: grn ? (grn as JsonRecord).grn_number : null,

@@ -81,6 +81,8 @@ export default function GrnReceivingReportPage() {
       text("company_code", "Company", "80px", (r) => r.company_code ?? ""),
       text("ge_number", "Gate Entry", "110px", (r) => `${r.ge_number ?? ""}${r.ge_line_number ? ` / ${r.ge_line_number}` : ""}`),
       text("ge_date", "GE Date", "100px", (r) => r.ge_date ?? ""),
+      text("rst_number", "RST No.", "90px", (r) => r.rst_number ?? ""),
+      text("lr_number", "LR No.", "100px", (r) => r.lr_number ?? ""),
       text("vendor", "Vendor", "190px", (r) => [r.vendor_code, r.vendor_name].filter(Boolean).join(" — ")),
       text("po_number", "PO", "110px", (r) => `${r.po_number ?? ""}${r.line_number ? ` / ${r.line_number}` : ""}`),
       text("material", "Material", "250px", (r) => [r.pace_code, r.material_name].filter(Boolean).join(" — ")),

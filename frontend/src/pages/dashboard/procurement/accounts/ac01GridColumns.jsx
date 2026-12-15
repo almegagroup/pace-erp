@@ -351,6 +351,7 @@ export function buildColumns(components) {
       key: "last_mile_transporter_id", label: "Last Mile Transporter", width: "170px", render: (row) => row.last_mile_transporter_name || "—",
       copyValue: (row) => row.last_mile_transporter_name || "",
     },
+    { key: "rst_number", label: "RST Number", width: "100px" },
     { key: "lr_number", label: "LR Number", width: "100px" },
     { key: "lr_date", label: "LR Date", width: "90px", render: (row) => toDDMMYYYY(row.lr_date), copyValue: (row) => toDDMMYYYY(row.lr_date) },
     { key: "bl_number", label: "BL Number", width: "100px" },

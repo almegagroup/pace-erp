@@ -1296,7 +1296,7 @@ export async function enrichTrackerRows(rows: CsnRow[]): Promise<CsnRow[]> {
       ? serviceRoleClient.schema("erp_procurement").from("gate_entry").select("id, ge_number").in("id", gateEntryIds)
       : Promise.resolve({ data: [], error: null }),
     grnIds.length
-      ? serviceRoleClient.schema("erp_procurement").from("goods_receipt").select("id, grn_number").in("id", grnIds)
+      ? serviceRoleClient.schema("erp_procurement").from("goods_receipt").select("id, grn_number, rst_number").in("id", grnIds)
       : Promise.resolve({ data: [], error: null }),
     getMaterialGroupOptionsByMaterialIds(materialIds),
   ]);
@@ -1487,6 +1487,7 @@ export async function enrichTrackerRows(rows: CsnRow[]): Promise<CsnRow[]> {
         : (po?.expected_delivery_date ?? null),
       ge_number: gateEntry?.ge_number ?? null,
       grn_number: grn?.grn_number ?? null,
+      rst_number: grn?.rst_number ?? null,
       actual_arrival_date: row.gate_entry_date ?? row.ata_at_port ?? null,
       eta_plant: row.eta_to_plant_calculated ?? null,
     } as CsnRow;
