@@ -34,7 +34,7 @@ import {
   resolvePhase1PostingDate,
   type BackfillClassification,
 } from "../../_shared/dispatchBackfillPosting.ts";
-import { canUseDependentDepotBacklogTallyDate, canUseFgStoBacklogTallyDate } from "../../_shared/dispatchBacklogWindow.ts";
+import { canUseDependentDepotBacklogTallyDate, canUseFgStoBacklogTallyDate, ddTallyDateFloor, isDdTallyDateWithinGrace } from "../../_shared/dispatchBacklogWindow.ts";
 
 type JsonRecord = Record<string, unknown>;
 type ProcurementHandlerContext = {
@@ -1983,6 +1983,8 @@ type ProcInvoiceGroup = {
   source_type: "SALES_ORDER" | "STO";
   dispatch_type: string | null;
   allows_backlog_tally_date: boolean;
+  // Earliest Tally Invoice Date accepted without Urgent/backlog (Dependent Direct only: Today-2); null = same-day rule.
+  tally_date_floor: string | null;
   is_fg_sto: boolean;
   is_dependent_depot: boolean;
   so_id: string | null;
@@ -2354,6 +2356,7 @@ export async function computeInvoiceGroups(dcId: string): Promise<{ dc: JsonReco
       // Client-side validation consumes this server-derived policy flag, so
       // the invoice form cannot drift from the authoritative PGI rule.
       allows_backlog_tally_date: allowsBacklogTallyDate,
+      tally_date_floor: dispatchType === "DEPENDENT_DIRECT" ? ddTallyDateFloor(todayIsoDate()) : null,
       is_fg_sto: isFgSto,
       is_dependent_depot: dispatchType === "DEPENDENT_DEPOT",
       so_id: meta.so_id || null,
@@ -3418,6 +3421,8 @@ export async function postPgiInvoiceGroupsHandler(req: Request, ctx: Procurement
           return doErrorResponse(req, ctx, "PGI_TALLY_DATE_IN_FUTURE", 400, `Tally Invoice Date cannot be after today for ${group.document_number}.${alreadyPostedNote}`);
         }
         resolvedPostingDate = tallyInvoiceDate;
+      } else if (backfillPhase === "PHASE_3" && isDdTallyDateWithinGrace(group.dispatch_type, tallyInvoiceDate, today)) {
+        // Dependent Direct: Tally Invoice Date within Today-2..Today is accepted; posting date stays today.
       } else if (backfillPhase === "PHASE_3" && !group.allows_backlog_tally_date) {
         try {
           assertPhase3PostingDateMatch(tallyInvoiceDate, today);
