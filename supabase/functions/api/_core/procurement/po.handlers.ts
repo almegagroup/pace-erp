@@ -2810,7 +2810,6 @@ export async function amendPOHandler(
         const nextOpenQty = Number(Math.max(orderedQty - alreadyReceivedQty, 0).toFixed(6));
         lineUpdates.ordered_qty = orderedQty;
         lineUpdates.open_qty = nextOpenQty;
-        lineUpdates.total_value = Number((orderedQty * Number(targetLine?.unit_rate ?? 0)).toFixed(4));
         // Found live 2026-09-01 (PO ACPL/AD94/2026-27, business owner): open_qty was already
         // being recomputed correctly above, but line_status was left untouched, so an ordered_qty
         // increase after the line had already reached FULLY_RECEIVED left it permanently stuck
@@ -2832,7 +2831,6 @@ export async function amendPOHandler(
           return procurementErrorResponse(req, ctx, "PROCUREMENT_INVALID_LINE_VALUES", 400, "Invalid unit rate");
         }
         lineUpdates.unit_rate = Number(unitRate.toFixed(4));
-        lineUpdates.total_value = Number((Number(targetLine?.ordered_qty ?? 0) * unitRate).toFixed(4));
       } else if (fieldName === "cost_center_id") {
         const costCenterId = toTrimmedString(normalizedValue);
         if (!(await getCostCenterRow(costCenterId))) {
@@ -2854,6 +2852,15 @@ export async function amendPOHandler(
       } else {
         headerUpdates[fieldName] = normalizedValue || null;
       }
+    }
+
+    // total_value must use the EFFECTIVE qty and rate. Computing it inside each field branch used
+    // the line's OLD value for the other factor, so amending qty and rate together left
+    // new rate x old qty (found live 2026-12-16, PO ACPLP2627-0251 line 2: 130000 vs 104000).
+    if (targetLine && (lineUpdates.ordered_qty !== undefined || lineUpdates.unit_rate !== undefined)) {
+      const effectiveQty = Number(lineUpdates.ordered_qty ?? targetLine.ordered_qty ?? 0);
+      const effectiveRate = Number(lineUpdates.unit_rate ?? targetLine.unit_rate ?? 0);
+      lineUpdates.total_value = Number((effectiveQty * effectiveRate).toFixed(4));
     }
 
     if (amendmentEntries.length === 0) {
