@@ -26168,3 +26168,18 @@ lot 1000 → GE 300 (cancelled GE 200 উপেক্ষিত) = 700 → নি
 **UI (minimal text):** closed month → "Reopen Month" button (only if `can_reopen` and month is current/previous), reason prompt. Reopened month → chip "Reopened", Rate tab gets an Edit checkbox column (select-all + per-row), "Enable Edit" button, inputs editable only for enabled rows, Save Rates saves those rows, Close Month available to reopen-editors.
 
 **Non-goals:** approval workflow on save (owner: none); reopening older months; re-propagating to later months; recomputing posted dispatch costing.
+
+### 147.1 — Effective From date on a reopened-month edit (✅ DESIGN LOCKED 2026-12-17, business owner)
+
+**Why:** editing a rate on 17 Dec with "effective 8 Dec" must change only SOs dated 8 Dec onward; SOs before 8 Dec keep the old rate. Today a primary row's date is fixed at month start, so any primary edit rewrote the whole month.
+
+**Verified in code before design:** every AC06 cost-rate consumer (Batch Costing Report, AC07 preview, consumption report) resolves the rate **at read time** via `resolveAc06RatesAsOf()` using the SO's `so_date` against `ac06_month_line.effective_date`. No cost rate is stored per SO / `dispatch_reco` / `sales_invoice` (those hold the sale rate). So **no backfill job is needed** — creating the dated row is the backfill; every SO >= date re-prices on next read. The one stored consumer is AC05 MTS SKU rate: reuse `cascadeAc05RowsFromAc06Split` (creates PENDING rows, needs normal AC05 approval).
+
+**Rules:**
+1. Edit-enabled row in a reopened month gets an **Effective From** calendar (default month start; min month start, max month end).
+2. Date = month start → in-place edit of the primary row (whole-month correction), as before.
+3. Date > month start → the primary row is **not touched**; a split row (same material, same SLOC group/Costing Group, `parent_line_id` = primary) is created at that date, or the existing split with exactly that date is updated. Saved VERIFIED (reopen-editor save needs no approval).
+4. **Costing Group:** applies to **every** member of the group (each member gets its own split at that date) — group rate is one rate.
+5. **Option A (owner-confirmed):** splits already existing at a *later* date are left as they are. Rates 1 Dec ₹100 / 10 Dec ₹120, edit 8 Dec ₹110 → 1–7 ₹100, 8–9 ₹110, 10+ ₹120.
+6. Audit: `RATES_SAVED` event detail carries `effective_from` and number of split rows created/updated. Auth unchanged (`ACC_SLOC_COSTING_REOPEN:EDIT`; Director has no RATE grant, so this path must not call `requireAc06Action(RATE)`).
+7. No stock posting is touched; later months are not re-carried-forward (as §147).

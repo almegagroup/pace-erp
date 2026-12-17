@@ -456,6 +456,7 @@ export async function saveAc06RatesHandler(req: Request, ctx: ProdHandlerContext
     // Reopen-editors save with no approval step (business owner 2026-12-04): their save lands VERIFIED.
     const canVerifyOwnSave = (month.is_reopened && mayReopenEdit) || await canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_VERIFY", "WRITE");
     const byId = new Map((lines as Row[]).map((line) => [toTrimmedString(line.id), line])); const db = serviceRoleClient.schema("erp_production"); const now = new Date().toISOString();
+    let datedSplits = 0; let datedFrom = ""; const handledPrimaryKeys = new Set<string>();
     for (const update of updates) {
       const line = byId.get(toTrimmedString(update.line_id)); const rate = rateValue(update.rate);
       if (!line) return ac06Error(req, ctx, "AC06_RATE_LINE_INVALID", 409, "One or more rate rows are invalid for this month.");
@@ -490,6 +491,51 @@ export async function saveAc06RatesHandler(req: Request, ctx: ProdHandlerContext
       // month; a duplicate date for the same material is caught by the DB's
       // own unique constraint below).
       const isSplitRow = Boolean(line.parent_line_id);
+      // §147.1: reopened-month edit of a PRIMARY row with an Effective From date
+      // after month start never rewrites the primary (that would re-price the
+      // whole month) -- it writes a dated split row for the row, or for every
+      // member of its Costing Group. Later pre-existing splits are untouched.
+      const requestedFrom = toTrimmedString(update.effective_date);
+      if (month.is_reopened && !isSplitRow && requestedFrom && requestedFrom !== rateMonth) {
+        if (!isValidDateString(requestedFrom) || requestedFrom < rateMonth || requestedFrom > monthEndOf(rateMonth)) {
+          const material = await materialMap([toTrimmedString(line.material_id)]);
+          const materialLabel = material.get(toTrimmedString(line.material_id))?.material_name ?? toTrimmedString(line.material_id);
+          return ac06Error(req, ctx, "AC06_SPLIT_DATE_INVALID", 400, `Effective date for ${materialLabel} must fall within ${rateMonth}.`);
+        }
+        const dGroupId = toTrimmedString(line.costing_group_id);
+        let primaries: Row[] = [line];
+        if (dGroupId) {
+          const { data: members, error: membersError } = await db.from("ac06_month_line").select("*")
+            .eq("month_id", month.id).eq("costing_group_id", dGroupId).is("parent_line_id", null).eq("excluded_from_rate_input", false);
+          if (membersError) throw new Error("AC06_RATE_SAVE_FAILED");
+          primaries = (members ?? []) as Row[];
+        }
+        const fields = { rate, wastage_other_pct: wastage, verification_status: "VERIFIED", verified_at: now, verified_by: ctx.auth_user_id, rate_changed_at: now, rate_changed_by: ctx.auth_user_id, last_updated_at: now, last_updated_by: ctx.auth_user_id };
+        for (const primary of primaries) {
+          if (handledPrimaryKeys.has(`${primary.id}:${requestedFrom}`)) continue;
+          handledPrimaryKeys.add(`${primary.id}:${requestedFrom}`);
+          // INDEPENDENT per member; sequential only to keep error handling simple (group sizes are small).
+          const { data: existing, error: existingError } = await db.from("ac06_month_line").select("id")
+            .eq("month_id", month.id).eq("source_sloc_group_id", primary.source_sloc_group_id).eq("material_id", primary.material_id).eq("effective_date", requestedFrom).maybeSingle();
+          if (existingError) throw new Error("AC06_RATE_SAVE_FAILED");
+          const { error: writeError } = existing?.id
+            ? await db.from("ac06_month_line").update(fields).eq("id", existing.id)
+            : await db.from("ac06_month_line").insert({
+              month_id: month.id, company_id: companyId, source_sloc_group_id: primary.source_sloc_group_id,
+              material_id: primary.material_id, costing_group_id: primary.costing_group_id,
+              costing_group_name_snapshot: primary.costing_group_name_snapshot,
+              parent_line_id: primary.id, effective_date: requestedFrom, display_order: primary.display_order,
+              created_by: ctx.auth_user_id, ...fields,
+            });
+          if (writeError) throw new Error("AC06_RATE_SAVE_FAILED");
+          datedSplits += 1;
+          datedFrom = requestedFrom;
+          try {
+            await cascadeAc05RowsFromAc06Split(companyId, toTrimmedString(primary.material_id), toTrimmedString(primary.source_sloc_group_id), requestedFrom, ctx.auth_user_id);
+          } catch (cascadeError) { console.error("AC05_CASCADE_AFTER_AC06_SPLIT_FAILED", cascadeError); }
+        }
+        continue;
+      }
       let effectiveDate = toTrimmedString(line.effective_date);
       if (isSplitRow && update.effective_date !== undefined) {
         const requested = toTrimmedString(update.effective_date);
@@ -516,8 +562,8 @@ export async function saveAc06RatesHandler(req: Request, ctx: ProdHandlerContext
         throw new Error("AC06_RATE_SAVE_FAILED");
       }
     }
-    if (month.is_reopened) await logAc06Event(month, companyId, "RATES_SAVED", ctx.auth_user_id, { lines: lineIds.length });
-    return okResponse({ data: { saved: lineIds.length } }, ctx.request_id, req);
+    if (month.is_reopened) await logAc06Event(month, companyId, "RATES_SAVED", ctx.auth_user_id, { lines: lineIds.length, ...(datedSplits ? { effective_from: datedFrom, dated_rows: datedSplits } : {}) });
+    return okResponse({ data: { saved: lineIds.length, effective_from: datedFrom || null, dated_rows: datedSplits } }, ctx.request_id, req);
   } catch (error) { return ac06ErrorFromCaught(req, ctx, error, "AC06_RATE_SAVE_FAILED", "Unable to save monthly costing rates."); }
 }
 

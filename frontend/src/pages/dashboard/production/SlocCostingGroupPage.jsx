@@ -320,6 +320,10 @@ export default function SlocCostingGroupPage() {
   const isReopened = Boolean(workspace.month?.is_reopened) && !isClosed;
   const reopenEditing = isReopened && canReopenEdit;
   const monthKey = `${month}-01`;
+  const monthEndKey = (() => {
+    const [y, m] = String(month).split("-").map(Number);
+    return y && m ? new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10) : undefined;
+  })();
   const nowIst = new Date(Date.now() + 5.5 * 3600 * 1000);
   const currentMonthKey = `${nowIst.getUTCFullYear()}-${String(nowIst.getUTCMonth() + 1).padStart(2, "0")}-01`;
   const prevDate = new Date(Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth() - 1, 1));
@@ -989,7 +993,7 @@ export default function SlocCostingGroupPage() {
                         disabled={busy || editEnabledIds.length === 0}
                         onClick={() =>
                           void withBusy(async () => {
-                            await saveAc06ReopenedRates({
+                            const saveResult = await saveAc06ReopenedRates({
                               company_id: companyId,
                               rate_month: month,
                               updates: visibleRateRows
@@ -998,9 +1002,13 @@ export default function SlocCostingGroupPage() {
                                   line_id: row.id,
                                   rate: rateDraft[row.id] ?? row.rate,
                                   wastage_other_pct: wastageDraft[row.id] ?? row.wastage_other_pct,
-                                  ...(row.is_rate_split ? { effective_date: effectiveDateDraft[row.id] ?? row.effective_date } : {}),
+                                  ...(row.is_rate_split || effectiveDateDraft[row.id]
+                                    ? { effective_date: effectiveDateDraft[row.id] ?? row.effective_date }
+                                    : {}),
                                 })),
                             });
+                            if (saveResult?.effective_from) notice(`SOs dated ${saveResult.effective_from} onward use the new rate.`);
+                            setEffectiveDateDraft({});
                             setEditEnabledIds([]);
                             setEditPickIds([]);
                           })
@@ -1304,6 +1312,17 @@ export default function SlocCostingGroupPage() {
                           ) : (
                             <span className="font-mono text-xs">{row.effective_date || "-"}</span>
                           )
+                        ) : isReopened && rowInputOpen(row) ? (
+                          // §147.1 -- Effective From for a reopened-month edit; blank = whole month.
+                          <input
+                            type="date"
+                            min={monthKey}
+                            max={monthEndKey}
+                            value={effectiveDateDraft[row.id] ?? ""}
+                            onChange={(event) => setSplitEffectiveDate(row, event.target.value)}
+                            title="Effective From (blank = whole month)"
+                            className="h-8 w-36 border border-slate-300 px-2 font-mono text-xs"
+                          />
                         ) : (
                           <span className="text-xs text-slate-400">Month start</span>
                         ),
