@@ -7,7 +7,7 @@ import ErpComboboxField from "../../../../components/forms/ErpComboboxField.jsx"
 import PoHssFields from "./PoHssFields.jsx";
 import {
   EMPTY_HSS_FORM,
-  HSS_TRADE_TYPE,
+  MOTHER_TRADE_TYPES,
   buildHssMotherOptions,
   buildHssPatch,
   buildHssPayload,
@@ -54,6 +54,7 @@ const SHIPMENT_MODE_OPTIONS = [
 const IMPORT_TRADE_TYPE_OPTIONS = [
   { value: "DIRECT_IMPORT", label: "Direct Import" },
   { value: "HIGH_SEA_SALE", label: "High Sea Sale (HSS)" },
+  { value: "VENDOR_CLEARED", label: "Import – cleared by vendor" },
   { value: "BONDED_WAREHOUSE", label: "Bonded Warehouse Import" },
   { value: "EPCG_ADVANCE_AUTH", label: "EPCG / Advance Authorization" },
 ];
@@ -1055,8 +1056,8 @@ export default function POCreateOpeningPage() {
                       disabled={!vendorIsImport}
                       onChange={(event) => {
                         const value = event.target.value;
-                        if (value === HSS_TRADE_TYPE) {
-                          setForm((current) => ({ ...current, ...buildHssPatch(true, selectedVendor, vendorIsImport) }));
+                        if (MOTHER_TRADE_TYPES.includes(value)) {
+                          setForm((current) => ({ ...current, ...buildHssPatch(true, selectedVendor, vendorIsImport, value) }));
                         } else {
                           setForm((current) => ({ ...current, ...EMPTY_HSS_FORM, import_trade_type: value }));
                         }
@@ -1091,7 +1092,7 @@ export default function POCreateOpeningPage() {
                   vendorIsImport={vendorIsImport}
                   isHss={isHss}
                   motherOptions={hssMotherOptions}
-                  onToggleHss={(enabled) => setForm((current) => ({ ...current, ...buildHssPatch(enabled, selectedVendor, vendorIsImport) }))}
+                  onToggleHss={(enabled, tradeType) => setForm((current) => ({ ...current, ...buildHssPatch(enabled, selectedVendor, vendorIsImport, tradeType) }))}
                   onChange={(patch) => setForm((current) => ({ ...current, ...patch }))}
                 />
               </div>

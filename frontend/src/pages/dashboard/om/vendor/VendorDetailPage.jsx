@@ -383,7 +383,7 @@ export default function VendorDetailPage() {
                         className={INPUT_CLS}
                       />
                     </ErpDenseFormRow>
-                    <ErpDenseFormRow label="HSS Default Mother Company">
+                    <ErpDenseFormRow label="Default Mother Company">
                       <select
                         value={form.default_hss_mother_vendor_id}
                         onChange={(e) => setField("default_hss_mother_vendor_id", e.target.value)}
@@ -434,7 +434,7 @@ export default function VendorDetailPage() {
                       <ErpFieldPreview label="MSME Certificate Number" value={vendor.msme_certificate_number} />
                     )}
                     <ErpFieldPreview
-                      label="HSS Default Mother Company"
+                      label="Default Mother Company"
                       value={vendor.default_hss_mother_vendor_id ? hssMotherName || "—" : "None"}
                     />
                   </>

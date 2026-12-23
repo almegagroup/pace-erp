@@ -22,6 +22,7 @@ const SHIPMENT_MODE_LABELS = {
 const IMPORT_TRADE_TYPE_LABELS = {
   DIRECT_IMPORT: "Direct Import",
   HIGH_SEA_SALE: "High Sea Sale (HSS)",
+  VENDOR_CLEARED: "Import – cleared by vendor",
   BONDED_WAREHOUSE: "Bonded Warehouse Import",
   EPCG_ADVANCE_AUTH: "EPCG / Advance Authorization",
 };

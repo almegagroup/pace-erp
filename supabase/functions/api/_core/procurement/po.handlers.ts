@@ -54,7 +54,9 @@ const FREIGHT_TERMS = new Set(["FOR", "FREIGHT_SEPARATE", "FREIGHT_AT_ACTUALS", 
 const GST_TERMS = new Set(["INCLUSIVE", "EXCLUSIVE"]);
 const REBATE_RATE_UOM_BASIS = new Set(["BASE_UOM", "PO_UOM"]);
 const SHIPMENT_MODES = new Set(["FCL", "LCL", "AIR", "COURIER"]);
-const IMPORT_TRADE_TYPES = new Set(["DIRECT_IMPORT", "HIGH_SEA_SALE", "BONDED_WAREHOUSE", "EPCG_ADVANCE_AUTH"]);
+const IMPORT_TRADE_TYPES = new Set(["DIRECT_IMPORT", "HIGH_SEA_SALE", "BONDED_WAREHOUSE", "EPCG_ADVANCE_AUTH", "VENDOR_CLEARED"]);
+// Trade types where an Indian vendor's PO is an import and may name a Mother Company.
+const MOTHER_COMPANY_TRADE_TYPES = new Set(["HIGH_SEA_SALE", "VENDOR_CLEARED"]);
 const CUSTOMS_MOVEMENT_TYPES = new Set(["DPD", "CFS", "ICD"]);
 const MUTABLE_AMENDMENT_FIELDS = new Set([
   "ordered_qty",
@@ -1533,8 +1535,8 @@ export async function createPOHandler(
     // comes from the overseas Mother Company -- an IMPORT vendor in Vendor Master.
     const hssMotherVendorId = toTrimmedString(body.hss_mother_vendor_id) || null;
     if (hssMotherVendorId) {
-      if (vendorType !== "IMPORT" || importTradeType !== "HIGH_SEA_SALE") {
-        return procurementErrorResponse(req, ctx, "PROCUREMENT_HSS_MOTHER_REQUIRES_HSS", 400, "A Mother Company can only be set on a High Sea Sale PO.");
+      if (vendorType !== "IMPORT" || !MOTHER_COMPANY_TRADE_TYPES.has(importTradeType ?? "")) {
+        return procurementErrorResponse(req, ctx, "PROCUREMENT_HSS_MOTHER_REQUIRES_HSS", 400, "A Mother Company can only be set on a High Sea Sale or Import - cleared by vendor PO.");
       }
       if (hssMotherVendorId === vendorId) {
         return procurementErrorResponse(req, ctx, "PROCUREMENT_HSS_MOTHER_SAME_AS_VENDOR", 400, "The Mother Company must be different from the PO vendor.");
@@ -2187,7 +2189,7 @@ export async function updatePOHandler(
     const paymentTermId = toTrimmedString(body.payment_term_id || po.payment_term_id);
     // A High Sea Sale PO is an import PO even when its vendor is DOMESTIC in Vendor Master --
     // an edit must never flip it back to domestic (that would drop its import lead time/CSN flow).
-    const vendorType = toUpperTrimmedString(po.import_trade_type) === "HIGH_SEA_SALE"
+    const vendorType = MOTHER_COMPANY_TRADE_TYPES.has(toUpperTrimmedString(po.import_trade_type))
       ? "IMPORT"
       : toUpperTrimmedString(body.vendor_type || po.vendor_type);
     const deliveryType = toUpperTrimmedString(body.delivery_type || po.delivery_type);

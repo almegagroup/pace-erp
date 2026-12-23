@@ -601,6 +601,10 @@ Local files এ আমরা 000001, 000002 দিয়েছিলাম → `
 
 ## 6. Next Actions
 
+> ### 🟢 2026-12-23 — PO trade type "Import – cleared by vendor" (`VENDOR_CLEARED`)
+> HSS-like (Mother Company, Import CSN, Mother Company import lead time), but the Indian vendor clears customs and bills GST,
+> so invoice verification taxes it as domestic. Migration 20261223150000: applied on **dev only**; prod goes with the next main merge.
+>
 > ### 🟢 2026-11-02 — AC01 owner rule (business owner): ITC owner = company that issued the PO
 >
 > A GRN received against a PO belongs, for ITC, to the PO's company (CMP011 PO received at CMP005 -> ITC CMP011; unloading/stock stays CMP005).

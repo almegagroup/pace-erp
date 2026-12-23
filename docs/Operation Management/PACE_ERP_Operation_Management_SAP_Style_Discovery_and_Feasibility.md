@@ -26183,3 +26183,17 @@ lot 1000 → GE 300 (cancelled GE 200 উপেক্ষিত) = 700 → নি
 5. **Option A (owner-confirmed):** splits already existing at a *later* date are left as they are. Rates 1 Dec ₹100 / 10 Dec ₹120, edit 8 Dec ₹110 → 1–7 ₹100, 8–9 ₹110, 10+ ₹120.
 6. Audit: `RATES_SAVED` event detail carries `effective_from` and number of split rows created/updated. Auth unchanged (`ACC_SLOC_COSTING_REOPEN:EDIT`; Director has no RATE grant, so this path must not call `requireAc06Action(RATE)`).
 7. No stock posting is touched; later months are not re-carried-forward (as §147).
+
+---
+
+## Import - Cleared by Vendor (PO trade type `VENDOR_CLEARED`) - LOCKED 2026-12-23
+
+Case: an overseas company (e.g. Wacker Chemie Korea) ships to its Indian entity (Wacker India), which
+clears customs and bills PACE with GST. The route time is an import's.
+
+- Same as High Sea Sale (HSS): ticked per PO on a Domestic vendor, Mother Company (an Import vendor,
+  pre-filled from the vendor's Default Mother Company), Import CSN, port of discharge, incoterm,
+  Mother Company's Import Lead Time.
+- Different from HSS: invoice verification taxes it like a domestic invoice (CGST+SGST / IGST from
+  GSTINs). BOE fields stay blank.
+- Unticked POs of the same vendor stay plain domestic.

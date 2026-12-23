@@ -324,7 +324,8 @@ export default function PODetailPage() {
   );
   // The PO's own vendor_type decides import vs domestic, not Vendor Master: a High Sea Sale
   // PO is IMPORT even when its vendor is DOMESTIC in the master, and stays IMPORT on edit.
-  const isHssPo = String(po?.import_trade_type || "").toUpperCase() === "HIGH_SEA_SALE";
+  const tradeType = String(po?.import_trade_type || "").toUpperCase();
+  const isHssPo = tradeType === "HIGH_SEA_SALE" || tradeType === "VENDOR_CLEARED";
   const isImportPo = useMemo(
     () => String(po?.vendor_type || selectedVendor?.vendor_type || "").toUpperCase() === "IMPORT",
     [po?.vendor_type, selectedVendor]
@@ -812,7 +813,7 @@ export default function PODetailPage() {
               {isImportPo ? (
                 <ErpFieldPreview label="Incoterm" value={po.incoterm || "—"} />
               ) : null}
-              {isHssPo ? <ErpFieldPreview label="Import Trade Type" value="High Sea Sale (HSS)" /> : null}
+              {isHssPo ? <ErpFieldPreview label="Import Trade Type" value={tradeType === "VENDOR_CLEARED" ? "Import – cleared by vendor" : "High Sea Sale (HSS)"} /> : null}
               {isHssPo ? (
                 <ErpFieldPreview label="Mother Company" value={po.hss_mother_vendor_name || "None — PO vendor's own import lead time"} />
               ) : null}
