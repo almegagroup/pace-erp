@@ -8,7 +8,8 @@
 // Extended 2026-11-15 -> 2026-11-30 (business owner, 2026-11-18), then -> 2026-12-20 (business owner, 2026-12-15): October MTS
 // dispatches (CMP005 VDC/DD invoice-only DOs awaiting Truck & Dispatch Date) and
 // Dependent Depot / FG STO PGIs still need their real historical dates.
-export const DISPATCH_BACKLOG_GRACE_PERIOD_END = "2026-12-20";
+// Extended 2026-12-20 -> 2026-12-25 (business owner, 2026-12-23).
+export const DISPATCH_BACKLOG_GRACE_PERIOD_END = "2026-12-25";
 
 export function isDispatchBacklogGracePeriodOpen(todayIso: string): boolean {
   return todayIso <= DISPATCH_BACKLOG_GRACE_PERIOD_END;
@@ -48,4 +49,27 @@ export function isDdTallyDateWithinGrace(
   return String(dispatchType ?? "").trim().toUpperCase() === "DEPENDENT_DIRECT"
     && tallyDate >= ddTallyDateFloor(todayIso)
     && tallyDate <= todayIso;
+}
+
+// DD Dispatch Date (business owner, 2026-12-23): free back date while the shared window is open; from the
+// day after it, at most 2 days (a 20th dispatch posts up to the 22nd, not on the 23rd). Stock posts on it.
+export function isDdDispatchDateWithinGrace(dispatchDate: string, todayIso: string): boolean {
+  if (dispatchDate > todayIso) return false;
+  return isDispatchBacklogGracePeriodOpen(todayIso) || dispatchDate >= ddTallyDateFloor(todayIso);
+}
+
+// Why posting would reject this Tally Invoice Date, or null when it is accepted. Urgent Dispatch is
+// handled by the caller. `backlogAllowed` / `dateFloor` are the invoice group's own server values.
+export function tallyDateBlockReason(
+  tallyDate: string,
+  todayIso: string,
+  backlogAllowed: boolean,
+  dateFloor: string | null,
+): string | null {
+  if (tallyDate === todayIso) return null;
+  if (tallyDate > todayIso) return `Tally Invoice Date ${tallyDate} is after today (${todayIso}).`;
+  if (backlogAllowed || (dateFloor && tallyDate >= dateFloor)) return null;
+  return dateFloor
+    ? `Tally Invoice Date ${tallyDate} is older than 2 days (allowed from ${dateFloor}).`
+    : `Tally Invoice Date ${tallyDate} is not today (${todayIso}); back date is not allowed for this dispatch.`;
 }

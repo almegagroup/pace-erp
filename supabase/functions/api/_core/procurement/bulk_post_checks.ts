@@ -8,20 +8,21 @@
  *          inconsistencies -- the same Tally invoice / LR / IBN used twice,
  *          dates that contradict each other, invoice-series date order --
  *          across the queue AND every other
- *          non-cancelled DO / invoice of the company. A flag is a prompt to
- *          look, never a block: posting stays the user's decision.
+ *          non-cancelled DO / invoice of the company. Each flag is a BLOCK
+ *          (posting rejects it) or a WARNING (it posts; the user decides).
  * Authority: Backend
  */
 
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
 import { todayIsoInKolkata } from "../../_shared/dateUtils.ts";
+import { isDdDispatchDateWithinGrace, tallyDateBlockReason } from "../../_shared/dispatchBacklogWindow.ts";
 
 type JsonRecord = Record<string, unknown>;
 const text = (value: unknown) => String(value ?? "").trim();
 const norm = (value: unknown) => text(value).replace(/\s+/g, " ").toUpperCase();
 
-export type BulkPostCheck = { code: string; message: string };
+export type BulkPostCheck = { code: string; message: string; severity: "BLOCK" | "WARNING" };
 
 type QueueDo = {
   id: string;
@@ -38,11 +39,13 @@ type QueueDo = {
   vehicle_number: string;
   dispatch_date: string;
   is_dd: boolean;
+  tally_backlog_allowed: boolean;
+  tally_date_floor: string | null;
 };
 
-function addCheck(map: Map<string, BulkPostCheck[]>, dcId: string, code: string, message: string) {
+function addCheck(map: Map<string, BulkPostCheck[]>, dcId: string, code: string, message: string, severity: BulkPostCheck["severity"] = "WARNING") {
   const list = map.get(dcId) ?? [];
-  if (!list.some((entry) => entry.code === code && entry.message === message)) list.push({ code, message });
+  if (!list.some((entry) => entry.code === code && entry.message === message)) list.push({ code, message, severity });
   map.set(dcId, list);
 }
 
@@ -74,6 +77,8 @@ export async function computeBulkPostChecks(companyId: string, docs: JsonRecord[
       vehicle_number: norm(doc.vehicle_number).replace(/\s+/g, ""),
       dispatch_date: text(doc.dispatch_date),
       is_dd: doc.pgi_deferred === true,
+      tally_backlog_allowed: doc.tally_backlog_allowed === true,
+      tally_date_floor: text(doc.tally_date_floor) || null,
     });
   }
   for (const line of lines) {
@@ -129,12 +134,9 @@ export async function computeBulkPostChecks(companyId: string, docs: JsonRecord[
     }
   }
 
-  // ---- Posting day rule: Tally Invoice Date must be today -----------------
-  // Bulk Post rejects (PGI_BACKFILL_WINDOW_CLOSED_DATE_MISMATCH) any DO whose Tally Invoice Date
-  // is not today, unless one of its lines is an Urgent Dispatch (urgent_dispatch_decision = YES).
-  // Flag it here so the user fixes the date before clicking Post, not after it silently fails.
-  // DD DOs (pgi_deferred) are exempt: Bulk Post only makes their invoice, which has no same-day
-  // rule, and their stock moves later on the Dispatch Date.
+  // ---- Posting date rules (BLOCK = posting would reject it) ---------------
+  // Tally date: not applied to DD DOs (pgi_deferred) -- Bulk Post only makes their invoice, and their
+  // stock moves later on the Dispatch Date. An Urgent Dispatch line lifts the rule.
   const todayIso = todayIsoInKolkata();
   const staleDateDos = queueDos.filter((entry) => !entry.is_dd && entry.tally_invoice_date && entry.tally_invoice_date !== todayIso);
   const urgentDcIds = new Set<string>();
@@ -146,13 +148,21 @@ export async function computeBulkPostChecks(companyId: string, docs: JsonRecord[
   }
   for (const entry of staleDateDos) {
     if (urgentDcIds.has(entry.id)) continue;
-    addCheck(checks, entry.id, "TALLY_DATE_NOT_TODAY",
-      `Tally Invoice Date ${entry.tally_invoice_date} is not today (${todayIso}). Posting will be rejected: correct the date to today, or mark the line Urgent Dispatch.`);
+    const reason = tallyDateBlockReason(entry.tally_invoice_date, todayIso, entry.tally_backlog_allowed, entry.tally_date_floor);
+    if (reason) addCheck(checks, entry.id, "TALLY_DATE_NOT_ALLOWED", `${reason} Correct the date, or mark the line Urgent Dispatch.`, "BLOCK");
+  }
+  for (const entry of queueDos) {
+    if (!entry.tally_invoice_number || !entry.tally_invoice_date) {
+      addCheck(checks, entry.id, "TALLY_INVOICE_MISSING", "Tally Invoice Number or Date is blank.", "BLOCK");
+    }
+    // DD with truck + date already filled: the invoice posts, but stock moves only inside the 2-day limit.
+    if (entry.is_dd && entry.vehicle_number && entry.dispatch_date && !isDdDispatchDateWithinGrace(entry.dispatch_date, todayIso)) {
+      addCheck(checks, entry.id, "DD_DISPATCH_DATE_NOT_ALLOWED", `Invoice will post but stock will not move: Dispatch Date ${entry.dispatch_date} is outside the last 2 days.`);
+    }
   }
 
   // ---- Dates that contradict each other ----------------------------------
   for (const entry of queueDos) {
-    if (!entry.tally_invoice_number) addCheck(checks, entry.id, "TALLY_INVOICE_MISSING", "Tally Invoice Number is blank");
     if (entry.tally_invoice_date && entry.dc_date && entry.tally_invoice_date !== entry.dc_date) {
       addCheck(checks, entry.id, "INVOICE_DATE_NOT_DO_DATE", `Tally Invoice Date ${entry.tally_invoice_date} differs from DO Date ${entry.dc_date}`);
     }

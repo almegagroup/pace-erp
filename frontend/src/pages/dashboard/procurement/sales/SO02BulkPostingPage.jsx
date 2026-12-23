@@ -28,7 +28,8 @@ const CHECK_LABEL = {
   LR_REUSED: "LR used twice",
   IBN_REUSED: "IBN used twice",
   INVOICE_DATE_NOT_DO_DATE: "Invoice Date ≠ DO Date",
-  TALLY_DATE_NOT_TODAY: "Tally date not today",
+  TALLY_DATE_NOT_ALLOWED: "Tally date not allowed",
+  DD_DISPATCH_DATE_NOT_ALLOWED: "DD dispatch date too old",
   LR_BEFORE_DO: "LR before DO",
   DISPATCH_BEFORE_LR: "Dispatch before LR",
   TRUCK_TWO_TRANSPORTERS: "Truck under 2 transporters",
@@ -84,7 +85,7 @@ async function exportReviewSheet(rows) {
       row.pre_invoice_inbound_number, row.vehicle_number, row.dispatch_date,
       row.so_number, row.external_so_number, row.bill_to, row.bill_to_gst_number, row.ship_to, row.ship_to_address, row.ship_to_state,
       row.document_name, row.pack_uom_code, Number(row.base_qty ?? 0), Number(row.rate ?? 0), Number(row.value ?? 0), row.posting_action,
-      (row.checks ?? []).map((check) => check.message).join(" | "),
+      (row.checks ?? []).map((check) => `${check.severity === "BLOCK" ? "BLOCK" : "WARNING"}: ${check.message}`).join(" | "),
     ]);
   }
   sheet.getRow(1).font = { bold: true };
@@ -141,19 +142,22 @@ export default function SO02BulkPostingPage() {
         byCode.set(check.code, (byCode.get(check.code) ?? new Set()).add(row.id));
       }
     }
-    return { byCode, flaggedDoIds, cleanDoIds: [...seen].filter((id) => !flaggedDoIds.has(id)) };
+    const blockedDoIds = new Set(rows.filter((row) => row.checks?.some((check) => check.severity === "BLOCK")).map((row) => row.id));
+    const warningDoIds = new Set(rows.filter((row) => row.checks?.some((check) => check.severity !== "BLOCK")).map((row) => row.id));
+    const blockCodes = new Set(rows.flatMap((row) => (row.checks ?? []).filter((check) => check.severity === "BLOCK").map((check) => check.code)));
+    return { byCode, blockedDoIds, warningDoIds, blockCodes, cleanDoIds: [...seen].filter((id) => !flaggedDoIds.has(id)) };
   }, [rows]);
 
   const visibleRows = useMemo(() => {
     const needle = search.trim().toLowerCase();
     const byCheck = checkFilter
-      ? rows.filter((row) => (checkFilter === "ANY" ? checkSummary.flaggedDoIds.has(row.id) : checkSummary.byCode.get(checkFilter)?.has(row.id)))
+      ? rows.filter((row) => (checkFilter === "BLOCK" ? checkSummary.blockedDoIds : checkFilter === "WARNING" ? checkSummary.warningDoIds : checkSummary.byCode.get(checkFilter))?.has(row.id))
       : rows;
     if (!needle) return byCheck;
     return byCheck.filter((row) => [row.dc_number, row.fo_number, row.so_number, row.external_so_number, row.bill_to, row.ship_to, row.ship_to_address, row.sku_code, row.document_name, row.pre_invoice_tally_invoice_number, row.pre_invoice_inbound_number, row.lr_number, row.vehicle_number, row.transporter]
       .some((value) => String(value ?? "").toLowerCase().includes(needle)));
   }, [rows, search, checkFilter, checkSummary]);
-  const allIds = [...new Set(visibleRows.filter((row) => row.postable !== false).map((row) => row.id).filter(Boolean))];
+  const allIds = [...new Set(visibleRows.filter((row) => row.postable !== false && !checkSummary.blockedDoIds.has(row.id)).map((row) => row.id).filter(Boolean))];
   const selectableVisibleIds = allIds.slice(0, MAX_DOS_PER_POST);
   const totalDoCount = new Set(rows.map((row) => row.id)).size;
   const actionCounts = useMemo(() => {
@@ -206,6 +210,8 @@ export default function SO02BulkPostingPage() {
 
   async function post() {
     if (!selected.size || postingRef.current) return;
+    const blocked = [...selected].filter((id) => checkSummary.blockedDoIds.has(id)).length;
+    if (blocked) { setNotice(`${blocked} selected DO(s) are blocked and were removed from the selection. See the Checks column.`); setSelected(new Set([...selected].filter((id) => !checkSummary.blockedDoIds.has(id)))); return; }
     // Server posts DOs one by one and accepts at most 100 per request.
     if (selected.size > MAX_DOS_PER_POST) { setNotice(`Select at most ${MAX_DOS_PER_POST} delivery orders per Bulk Post (${selected.size} selected).`); return; }
     postingRef.current = true; setPosting(true); setNotice("");
@@ -253,7 +259,7 @@ export default function SO02BulkPostingPage() {
       { key: "corrections", label: correctionBusy ? "Reading..." : "Upload Corrections", tone: "neutral", onClick: () => correctionInputRef.current?.click(), disabled: correctionBusy || rows.length === 0 },
       { key: "post", label: posting ? "Posting..." : `Bulk Post (${selected.size})`, tone: "primary", onClick: post, disabled: posting || selected.size === 0 },
     ]}
-    notices={notice ? [{ key: "bulk-posting-notice", tone: /FAILED|remain in the queue|at most|not a Bulk Posting/i.test(notice) ? "warning" : "success", message: notice }] : []}
+    notices={notice ? [{ key: "bulk-posting-notice", tone: /FAILED|remain in the queue|at most|are blocked|not a Bulk Posting/i.test(notice) ? "warning" : "success", message: notice }] : []}
     filterSection={{
       eyebrow: "Company", title: "Bulk-DO Upload records only — review, export, correct, then post",
       children: (
@@ -312,11 +318,12 @@ export default function SO02BulkPostingPage() {
           ) : null}
           {rows.length ? (
             <div className="flex flex-wrap items-center gap-2 border border-amber-300 bg-amber-50 px-3 py-2 text-xs">
-              <span className="font-semibold text-amber-900">Review warnings:</span>
+              <span className="font-semibold text-amber-900">Checks:</span>
               <button type="button" onClick={() => setCheckFilter("")} className={`border px-2 py-0.5 font-semibold ${checkFilter === "" ? "border-slate-700 bg-slate-800 text-white" : "border-slate-300 bg-white text-slate-700"}`}>All DOs ({totalDoCount})</button>
-              <button type="button" onClick={() => setCheckFilter("ANY")} className={`border px-2 py-0.5 font-semibold ${checkFilter === "ANY" ? "border-rose-700 bg-rose-700 text-white" : "border-rose-300 bg-white text-rose-800"}`}>Flagged ({checkSummary.flaggedDoIds.size})</button>
+              <button type="button" onClick={() => setCheckFilter("BLOCK")} className={`border px-2 py-0.5 font-semibold ${checkFilter === "BLOCK" ? "border-rose-700 bg-rose-700 text-white" : "border-rose-300 bg-white text-rose-800"}`}>Block — will not post ({checkSummary.blockedDoIds.size})</button>
+              <button type="button" onClick={() => setCheckFilter("WARNING")} className={`border px-2 py-0.5 font-semibold ${checkFilter === "WARNING" ? "border-amber-700 bg-amber-600 text-white" : "border-amber-400 bg-white text-amber-800"}`}>Warning — will post ({checkSummary.warningDoIds.size})</button>
               {[...checkSummary.byCode.entries()].map(([code, ids]) => (
-                <button key={code} type="button" onClick={() => setCheckFilter(code)} className={`border px-2 py-0.5 font-semibold ${checkFilter === code ? "border-rose-700 bg-rose-700 text-white" : "border-rose-300 bg-white text-rose-800"}`}>{CHECK_LABEL[code] ?? code} ({ids.size})</button>
+                <button key={code} type="button" onClick={() => setCheckFilter(code)} className={`border px-2 py-0.5 font-semibold ${checkFilter === code ? "border-slate-700 bg-slate-800 text-white" : checkSummary.blockCodes.has(code) ? "border-rose-300 bg-white text-rose-800" : "border-amber-400 bg-white text-amber-800"}`}>{CHECK_LABEL[code] ?? code} ({ids.size})</button>
               ))}
               <button type="button" disabled={checkSummary.cleanDoIds.length === 0} onClick={() => setSelected(new Set(checkSummary.cleanDoIds.slice(0, MAX_DOS_PER_POST)))} className="border border-sky-700 bg-sky-100 px-2 py-0.5 font-semibold text-sky-950 disabled:opacity-50">Select DOs with no flags ({Math.min(checkSummary.cleanDoIds.length, MAX_DOS_PER_POST)} of {checkSummary.cleanDoIds.length})</button>
             </div>
@@ -332,13 +339,13 @@ export default function SO02BulkPostingPage() {
           ) : null}
           <ErpDenseGrid cellNavigate columnFilter stickyFirstColumn rows={visibleRows} rowKey={(row) => `${row.id}-${row.line_number}`} emptyMessage={query.isLoading ? "Loading Bulk Posting queue..." : "No Bulk DO Upload records are pending."}
             columns={[
-              { key: "dc_number", label: <label className="flex items-center gap-2 normal-case tracking-normal"><input aria-label="Select displayed DOs" type="checkbox" checked={selectableVisibleIds.length > 0 && selectableVisibleIds.every((id) => selected.has(id))} onChange={(event) => setSelected(event.target.checked ? new Set(selectableVisibleIds) : new Set())} /><span>DO Number</span></label>, width: "170px", render: (row) => <label className="flex items-center gap-2 font-medium text-slate-900"><input aria-label={`Select ${row.dc_number}`} type="checkbox" disabled={row.postable === false} checked={selected.has(row.id)} onChange={() => toggle(row.id)} /><span>{row.dc_number || "—"}</span></label> },
+              { key: "dc_number", label: <label className="flex items-center gap-2 normal-case tracking-normal"><input aria-label="Select displayed DOs" type="checkbox" checked={selectableVisibleIds.length > 0 && selectableVisibleIds.every((id) => selected.has(id))} onChange={(event) => setSelected(event.target.checked ? new Set(selectableVisibleIds) : new Set())} /><span>DO Number</span></label>, width: "170px", render: (row) => <label className="flex items-center gap-2 font-medium text-slate-900"><input aria-label={`Select ${row.dc_number}`} type="checkbox" disabled={row.postable === false || checkSummary.blockedDoIds.has(row.id)} checked={selected.has(row.id)} onChange={() => toggle(row.id)} /><span>{row.dc_number || "—"}</span></label> },
               { key: "vehicle_number", label: "Truck Number", width: "130px", render: (row) => row.vehicle_number || "—" },
               { key: "dispatch_date", label: "Dispatch Date", width: "120px", render: (row) => row.dispatch_date || "—" },
               { key: "posting_action", label: "SO02 Action", width: "145px", render: (row) => <span className={row.posting_action === "Invoice only" ? "font-semibold text-amber-800" : "font-semibold text-emerald-800"}>{row.posting_action || "—"}</span> },
               { key: "dd_flag", label: "DD", width: "70px", render: (row) => row.dd_flag ? "YES" : "NO" },
               { key: "checks", label: "Checks", width: "300px", render: (row) => (row.checks?.length
-                ? <span className="font-semibold text-rose-700">{row.checks.map((check) => check.message).join(" | ")}</span>
+                ? <span className="font-semibold">{row.checks.map((check, index) => <span key={`${check.code}-${index}`} className={check.severity === "BLOCK" ? "text-rose-700" : "text-amber-700"}>{index ? " | " : ""}{check.severity === "BLOCK" ? "BLOCK: " : "WARNING: "}{check.message}</span>)}</span>
                 : <span className="text-emerald-800">OK</span>) },
               { key: "so_number", label: "SO Number", width: "120px", render: (row) => row.so_number || "—" },
               { key: "fo_number", label: "FO Number", width: "120px", render: (row) => row.fo_number || "—" },
