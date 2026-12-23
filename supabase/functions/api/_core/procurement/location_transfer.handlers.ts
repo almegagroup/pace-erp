@@ -224,6 +224,33 @@ async function getMaterialInfo(materialIds: string[]): Promise<Map<string, JsonR
   return new Map(((data ?? []) as JsonRecord[]).map((row) => [toTrimmedString(row.id), row]));
 }
 
+// MTS FG is never tracked batch / Packing-PO wise (make-to-stock), so a
+// transfer of it needs no batch or source lot. MTS is a property of the SKU,
+// not of the company: a depot only receives it (STO), so look in every company
+// for a PMTS Packing PO or an MTS Opening Stock document.
+async function listMtsFgMaterialIds(materialIds: string[]): Promise<Set<string>> {
+  const ids = [...new Set(materialIds.map((entry) => toTrimmedString(entry)).filter(Boolean))];
+  if (ids.length === 0) return new Set();
+  const [packing, openingDocs] = await Promise.all([
+    Promise.all(ids.map((id) => serviceRoleClient.schema("erp_production").from("packing_order")
+      .select("material_id").eq("po_type", "PMTS").eq("material_id", id).limit(1))),
+    serviceRoleClient.schema("erp_procurement").from("opening_stock_document")
+      .select("id").eq("po_type", "MTS"),
+  ]);
+  if (packing.some((response) => response.error) || openingDocs.error) throw new Error("LTR_MATERIAL_LOOKUP_FAILED");
+  const result = new Set(
+    packing.flatMap((response) => (response.data ?? []) as JsonRecord[]).map((row) => toTrimmedString(row.material_id)),
+  );
+  const docIds = ((openingDocs.data ?? []) as JsonRecord[]).map((row) => toTrimmedString(row.id));
+  if (docIds.length > 0) {
+    const { data, error } = await serviceRoleClient.schema("erp_procurement").from("opening_stock_line")
+      .select("material_id").in("document_id", docIds).in("material_id", ids);
+    if (error) throw new Error("LTR_MATERIAL_LOOKUP_FAILED");
+    for (const row of (data ?? []) as JsonRecord[]) result.add(toTrimmedString(row.material_id));
+  }
+  return result;
+}
+
 async function listCompanyMappedMaterialIds(companyId: string, materialIds: string[]): Promise<Set<string>> {
   const uniqueMaterialIds = [...new Set(materialIds.map((entry) => toTrimmedString(entry)).filter(Boolean))];
   if (uniqueMaterialIds.length === 0) return new Set();
@@ -405,6 +432,8 @@ async function normalizeLinesForSave(companyId: string, rawLines: unknown, reque
   const materialInfo = await getMaterialInfo(normalized.map((line) => line.material_id));
   const mappedMaterialIds = await listCompanyMappedMaterialIds(companyId, normalized.map((line) => line.material_id));
 
+  const mtsFgIds = await listMtsFgMaterialIds(normalized.map((line) => line.material_id));
+
   for (const [index, line] of normalized.entries()) {
     if (
       !line.source_storage_location_id
@@ -424,10 +453,15 @@ async function normalizeLinesForSave(companyId: string, rawLines: unknown, reque
     const material = materialInfo.get(line.material_id);
     if (!material) throw new Error("LTR_MATERIAL_NOT_FOUND");
     const materialType = toUpperTrimmedString(material.material_type);
+    const isMtsFg = materialType === "FG" && mtsFgIds.has(line.material_id);
+    if (isMtsFg) {
+      line.batch_number = null;
+      line.source_lot_ref = null;
+    }
     if (materialType === "SFG" && !line.batch_number) {
       throw new Error("LTR_BATCH_REQUIRED_FOR_SFG");
     }
-    if (materialType === "FG" && (!line.batch_number || !line.source_lot_ref)) {
+    if (materialType === "FG" && !isMtsFg && (!line.batch_number || !line.source_lot_ref)) {
       throw new Error("LTR_LOT_REQUIRED_FOR_FG");
     }
     const [sourceScope, targetScope] = await Promise.all([
@@ -446,7 +480,7 @@ async function normalizeLinesForSave(companyId: string, rawLines: unknown, reque
       sourceLotRef: line.source_lot_ref,
       excludeRequestId: requestId ?? null,
       excludeLineId: line.id ?? null,
-      materialType,
+      materialType: isMtsFg ? "MTS_FG" : materialType,
     });
     if (line.requested_qty > availability.availableQty + EPSILON) {
       throw new Error("LTR_REQUEST_QTY_EXCEEDS_AVAILABLE");
@@ -486,6 +520,8 @@ async function buildAvailabilityPreview(
   const materialInfo = await getMaterialInfo(normalized.map((line) => line.material_id));
   const mappedMaterialIds = await listCompanyMappedMaterialIds(companyId, normalized.map((line) => line.material_id));
 
+  const mtsFgIds = await listMtsFgMaterialIds(normalized.map((line) => line.material_id));
+
   const rows: AvailabilityPreviewRow[] = [];
   for (const line of normalized) {
     let invalidReason: string | null = null;
@@ -506,6 +542,11 @@ async function buildAvailabilityPreview(
         invalidReason = "Material not found.";
       } else {
         materialType = toUpperTrimmedString(material.material_type);
+        if (materialType === "FG" && mtsFgIds.has(line.material_id)) {
+          materialType = "MTS_FG";
+          line.batch_number = null;
+          line.source_lot_ref = null;
+        }
         if (materialType === "SFG" && !line.batch_number) {
           invalidReason = "Batch number is required for SFG materials.";
         } else if (materialType === "FG" && (!line.batch_number || !line.source_lot_ref)) {
@@ -740,6 +781,7 @@ async function hydrateRequestPayload(requestId: string): Promise<JsonRecord> {
     `${toTrimmedString(row.employee_code)} - ${toTrimmedString(row.full_name)}`.trim(),
   ]));
 
+  const mtsFgIds = await listMtsFgMaterialIds(materialIds);
   const lineAvailability = await Promise.all(lineRows.map((line) => getLineAvailability({
     companyId: toTrimmedString(requestRow.company_id),
     storageLocationId: toTrimmedString(line.source_storage_location_id),
@@ -749,7 +791,9 @@ async function hydrateRequestPayload(requestId: string): Promise<JsonRecord> {
     sourceLotRef: toTrimmedString(line.source_lot_ref) || null,
     excludeRequestId: requestId,
     excludeLineId: toTrimmedString(line.id),
-    materialType: materialTypeMap.get(toTrimmedString(line.material_id)) ?? "",
+    materialType: mtsFgIds.has(toTrimmedString(line.material_id))
+      ? "MTS_FG"
+      : materialTypeMap.get(toTrimmedString(line.material_id)) ?? "",
   })));
 
   return {
@@ -1158,6 +1202,7 @@ export async function postLocationTransferHandler(
     // business owner, 2026-09-26: this materialType feeds getLineAvailability's
     // batch-filter fix below -- see that function's own comment.
     const materialInfoForPost = await getMaterialInfo(lineRows.map((line) => toTrimmedString(line.material_id)));
+    const mtsFgIds = await listMtsFgMaterialIds(lineRows.map((line) => toTrimmedString(line.material_id)));
     const requestNumber = toTrimmedString(requestRow.ltr_number);
     const matDoc = await generateMaterialDocNumber(companyId);
     const postingDate = todayIsoDate();
@@ -1205,7 +1250,9 @@ export async function postLocationTransferHandler(
         sourceLotRef: toTrimmedString(line.source_lot_ref) || null,
         excludeRequestId: requestId,
         excludeLineId: entry.request_line_id,
-        materialType: toUpperTrimmedString(materialInfoForPost.get(toTrimmedString(line.material_id))?.material_type),
+        materialType: mtsFgIds.has(toTrimmedString(line.material_id))
+          ? "MTS_FG"
+          : toUpperTrimmedString(materialInfoForPost.get(toTrimmedString(line.material_id))?.material_type),
       });
       if (entry.quantity > availability.availableQty + EPSILON) {
         throw new Error("LTR_REQUEST_QTY_EXCEEDS_AVAILABLE");
@@ -1922,7 +1969,9 @@ export async function reverseLocationTransferPostingHandler(
       stockTypeCode,
       batchNumber,
       sourceLotRef: toTrimmedString((posting as JsonRecord).source_lot_ref) || toTrimmedString(line.source_lot_ref) || null,
-      materialType: toUpperTrimmedString(reversalMaterialInfo.get(materialId)?.material_type),
+      materialType: (await listMtsFgMaterialIds([materialId])).has(materialId)
+        ? "MTS_FG"
+        : toUpperTrimmedString(reversalMaterialInfo.get(materialId)?.material_type),
     });
     if (quantity > targetBalance.quantity + EPSILON) {
       return ltrErrorResponse(req, ctx, "LTR_REVERSE_INVALID", 409, "Target location no longer has enough quantity to reverse.");
