@@ -603,7 +603,7 @@ Local files এ আমরা 000001, 000002 দিয়েছিলাম → `
 
 > ### 🟢 2026-12-23 — PO trade type "Import – cleared by vendor" (`VENDOR_CLEARED`)
 > HSS-like (Mother Company, Import CSN, Mother Company import lead time), but the Indian vendor clears customs and bills GST,
-> so invoice verification taxes it as domestic. Migration 20261223150000: applied on **dev only**; prod goes with the next main merge.
+> so invoice verification taxes it as domestic. Migration 20261223150000 applied on dev and prod (merged to main 2026-12-23).
 >
 > ### 🟢 2026-11-02 — AC01 owner rule (business owner): ITC owner = company that issued the PO
 >
