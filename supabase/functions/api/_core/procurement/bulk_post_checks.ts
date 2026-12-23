@@ -37,6 +37,7 @@ type QueueDo = {
   transporter_label: string;
   vehicle_number: string;
   dispatch_date: string;
+  is_dd: boolean;
 };
 
 function addCheck(map: Map<string, BulkPostCheck[]>, dcId: string, code: string, message: string) {
@@ -72,6 +73,7 @@ export async function computeBulkPostChecks(companyId: string, docs: JsonRecord[
       transporter_label: text(doc.transporter_label) || text(doc.transporter_name_freetext),
       vehicle_number: norm(doc.vehicle_number).replace(/\s+/g, ""),
       dispatch_date: text(doc.dispatch_date),
+      is_dd: doc.pgi_deferred === true,
     });
   }
   for (const line of lines) {
@@ -131,8 +133,10 @@ export async function computeBulkPostChecks(companyId: string, docs: JsonRecord[
   // Bulk Post rejects (PGI_BACKFILL_WINDOW_CLOSED_DATE_MISMATCH) any DO whose Tally Invoice Date
   // is not today, unless one of its lines is an Urgent Dispatch (urgent_dispatch_decision = YES).
   // Flag it here so the user fixes the date before clicking Post, not after it silently fails.
+  // DD DOs (pgi_deferred) are exempt: Bulk Post only makes their invoice, which has no same-day
+  // rule, and their stock moves later on the Dispatch Date.
   const todayIso = todayIsoInKolkata();
-  const staleDateDos = queueDos.filter((entry) => entry.tally_invoice_date && entry.tally_invoice_date !== todayIso);
+  const staleDateDos = queueDos.filter((entry) => !entry.is_dd && entry.tally_invoice_date && entry.tally_invoice_date !== todayIso);
   const urgentDcIds = new Set<string>();
   if (staleDateDos.length) {
     const urgentRows = await fetchInChunks<JsonRecord>(staleDateDos.map((entry) => entry.id), (chunk) =>
