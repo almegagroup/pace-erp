@@ -325,7 +325,8 @@ export default function PODetailPage() {
   // The PO's own vendor_type decides import vs domestic, not Vendor Master: a High Sea Sale
   // PO is IMPORT even when its vendor is DOMESTIC in the master, and stays IMPORT on edit.
   const tradeType = String(po?.import_trade_type || "").toUpperCase();
-  const isHssPo = tradeType === "HIGH_SEA_SALE" || tradeType === "VENDOR_CLEARED";
+  const isVendorClearedPo = tradeType === "VENDOR_CLEARED";
+  const isHssPo = tradeType === "HIGH_SEA_SALE" || isVendorClearedPo;
   const isImportPo = useMemo(
     () => String(po?.vendor_type || selectedVendor?.vendor_type || "").toUpperCase() === "IMPORT",
     [po?.vendor_type, selectedVendor]
@@ -643,7 +644,7 @@ export default function PODetailPage() {
       setError("Qty and rate are required.");
       return;
     }
-    if (isImportEditPo && !editForm.incoterm.trim()) {
+    if (isImportEditPo && !isVendorClearedPo && !editForm.incoterm.trim()) {
       setError("Incoterm is required for import purchase orders.");
       return;
     }
@@ -810,7 +811,7 @@ export default function PODetailPage() {
               {po.order_in_lot ? <ErpFieldPreview label="Order in LOT" value="Yes" /> : null}
               <ErpFieldPreview label="GST Terms" value={po.gst_terms || "Not specified"} />
               <ErpFieldPreview label={deliveryDateLabel} value={po.expected_delivery_date || "—"} />
-              {isImportPo ? (
+              {isImportPo && !isVendorClearedPo ? (
                 <ErpFieldPreview label="Incoterm" value={po.incoterm || "—"} />
               ) : null}
               {isHssPo ? <ErpFieldPreview label="Import Trade Type" value={tradeType === "VENDOR_CLEARED" ? "Import – cleared by vendor" : "High Sea Sale (HSS)"} /> : null}
@@ -1153,7 +1154,7 @@ export default function PODetailPage() {
                     ))}
                   </select>
                 </label>
-                {isImportEditPo ? (
+                {isImportEditPo && !isVendorClearedPo ? (
                   <label className="grid gap-1 text-xs font-semibold text-slate-700">
                     Incoterm
                     <input

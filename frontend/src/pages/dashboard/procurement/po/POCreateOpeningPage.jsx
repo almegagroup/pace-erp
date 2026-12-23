@@ -8,6 +8,7 @@ import PoHssFields from "./PoHssFields.jsx";
 import {
   EMPTY_HSS_FORM,
   MOTHER_TRADE_TYPES,
+  VENDOR_CLEARED_TRADE_TYPE,
   buildHssMotherOptions,
   buildHssPatch,
   buildHssPayload,
@@ -358,6 +359,8 @@ export default function POCreateOpeningPage() {
   const selectedVendor = useMemo(() => vendorDetailCacheRef.current.get(form.vendor_id) ?? null, [form.vendor_id]);
   // High Sea Sale: a DOMESTIC vendor's PO can be an import PO too (see PoHssFields.jsx).
   const { vendorIsImport, isImportPo: showIncoterm, isHss } = resolveHssState(selectedVendor, form);
+  // Cleared by vendor: no incoterm / shipment mode / customs movement; port still drives lead time.
+  const showCustomsTerms = showIncoterm && form.import_trade_type !== VENDOR_CLEARED_TRADE_TYPE;
   const hssMotherOptions = useMemo(
     () => buildHssMotherOptions(filterOptions.hssMotherVendors, form.vendor_id),
     [filterOptions.hssMotherVendors, form.vendor_id]
@@ -545,7 +548,7 @@ export default function POCreateOpeningPage() {
       setError("Cost center is required.");
       return;
     }
-    if (showIncoterm && !form.incoterm.trim()) {
+    if (showCustomsTerms && !form.incoterm.trim()) {
       setError("Incoterm is required for import purchase orders.");
       return;
     }
@@ -553,7 +556,7 @@ export default function POCreateOpeningPage() {
       setError("Destination port is required for import purchase orders.");
       return;
     }
-    if (showIncoterm && (!form.shipment_mode || !form.import_trade_type || !form.customs_movement_type)) {
+    if (showCustomsTerms && (!form.shipment_mode || !form.import_trade_type || !form.customs_movement_type)) {
       setError("Shipment mode, import trade type, and customs movement type are required for import purchase orders.");
       return;
     }
@@ -602,11 +605,11 @@ export default function POCreateOpeningPage() {
         delivery_type: form.delivery_type,
         effective_start_date: form.delivery_type === "BULK" ? form.effective_start_date : null,
         order_in_lot: form.delivery_type === "BULK" && form.order_in_lot,
-        incoterm: showIncoterm ? form.incoterm.trim() : null,
+        incoterm: showCustomsTerms ? form.incoterm.trim() : null,
         destination_port_id: showIncoterm ? form.destination_port_id : null,
-        shipment_mode: showIncoterm ? form.shipment_mode : null,
+        shipment_mode: showCustomsTerms ? form.shipment_mode : null,
         import_trade_type: showIncoterm ? form.import_trade_type : null,
-        customs_movement_type: showIncoterm ? form.customs_movement_type : null,
+        customs_movement_type: showCustomsTerms ? form.customs_movement_type : null,
         ...buildHssPayload(form, isHss),
         cost_center_id: form.cost_center_id,
         extra_fields: form.extra_fields.map((entry) => entry.trim()).filter(Boolean),
@@ -1011,7 +1014,7 @@ export default function POCreateOpeningPage() {
                     blankLabel="Select cost center"
                   />
                 </label>
-                {showIncoterm ? (
+                {showCustomsTerms ? (
                   <label className="grid gap-1 text-xs font-semibold text-slate-700">
                     Incoterm <span className="text-rose-500">*</span>
                     <input
@@ -1033,7 +1036,7 @@ export default function POCreateOpeningPage() {
                     />
                   </label>
                 ) : null}
-                {showIncoterm ? (
+                {showCustomsTerms ? (
                   <label className="grid gap-1 text-xs font-semibold text-slate-700">
                     Shipment Mode <span className="text-rose-500">*</span>
                     <select
@@ -1071,7 +1074,7 @@ export default function POCreateOpeningPage() {
                     </select>
                   </label>
                 ) : null}
-                {showIncoterm ? (
+                {showCustomsTerms ? (
                   <label className="grid gap-1 text-xs font-semibold text-slate-700">
                     Customs Movement Type <span className="text-rose-500">*</span>
                     <select

@@ -1507,25 +1507,30 @@ export async function createPOHandler(
     if (deliveryType === "BULK" && !effectiveStartDate) {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_EFFECTIVE_DATE_REQUIRED", 400, "Effective Start Date is required for Bulk delivery type.");
     }
-    const incoterm = toTrimmedString(body.incoterm) || await getLastUsedIncoterm(vendorId) || null;
-    if (vendorType === "IMPORT" && !incoterm) {
+    // "Import - cleared by vendor": the vendor handles shipping and customs, so incoterm,
+    // shipment mode and customs movement are not captured (port is still needed for lead time).
+    const isVendorCleared = toUpperTrimmedString(body.import_trade_type) === "VENDOR_CLEARED";
+    const incoterm = isVendorCleared
+      ? null
+      : toTrimmedString(body.incoterm) || await getLastUsedIncoterm(vendorId) || null;
+    if (vendorType === "IMPORT" && !isVendorCleared && !incoterm) {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_INCOTERM_REQUIRED", 400, "Incoterm required for import PO");
     }
     const destinationPortId = toTrimmedString(body.destination_port_id) || null;
     if (vendorType === "IMPORT" && !destinationPortId) {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_DESTINATION_PORT_REQUIRED", 400, "Destination port required for import PO");
     }
-    const shipmentMode = toUpperTrimmedString(body.shipment_mode) || null;
+    const shipmentMode = isVendorCleared ? null : toUpperTrimmedString(body.shipment_mode) || null;
     const importTradeType = toUpperTrimmedString(body.import_trade_type) || null;
-    const customsMovementType = toUpperTrimmedString(body.customs_movement_type) || null;
+    const customsMovementType = isVendorCleared ? null : toUpperTrimmedString(body.customs_movement_type) || null;
     if (vendorType === "IMPORT") {
-      if (!shipmentMode || !SHIPMENT_MODES.has(shipmentMode)) {
+      if (!isVendorCleared && (!shipmentMode || !SHIPMENT_MODES.has(shipmentMode))) {
         return procurementErrorResponse(req, ctx, "PROCUREMENT_SHIPMENT_MODE_REQUIRED", 400, "Valid shipment mode required for import PO");
       }
       if (!importTradeType || !IMPORT_TRADE_TYPES.has(importTradeType)) {
         return procurementErrorResponse(req, ctx, "PROCUREMENT_IMPORT_TRADE_TYPE_REQUIRED", 400, "Valid import trade type required for import PO");
       }
-      if (!customsMovementType || !CUSTOMS_MOVEMENT_TYPES.has(customsMovementType)) {
+      if (!isVendorCleared && (!customsMovementType || !CUSTOMS_MOVEMENT_TYPES.has(customsMovementType))) {
         return procurementErrorResponse(req, ctx, "PROCUREMENT_CUSTOMS_MOVEMENT_TYPE_REQUIRED", 400, "Valid customs movement type required for import PO");
       }
     }
@@ -2198,7 +2203,8 @@ export async function updatePOHandler(
     const rebateRateUomBasis = toUpperTrimmedString(
       body.rebate_rate_uom_basis ?? po.rebate_rate_uom_basis,
     );
-    const incoterm = toTrimmedString(body.incoterm ?? po.incoterm);
+    const isVendorCleared = toUpperTrimmedString(po.import_trade_type) === "VENDOR_CLEARED";
+    const incoterm = isVendorCleared ? "" : toTrimmedString(body.incoterm ?? po.incoterm);
     const hasRebate = body.has_rebate === true;
     const rebateRate = hasRebate
       ? parseNullableNumber(body.rebate_rate ?? po.rebate_rate)
@@ -2211,7 +2217,7 @@ export async function updatePOHandler(
     if (poOrderInLot && deliveryType !== "BULK") {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_LOT_ORDER_BULK_ONLY", 400, "An Order in LOT PO must stay Bulk.");
     }
-    if (vendorType === "IMPORT" && !incoterm) {
+    if (vendorType === "IMPORT" && !isVendorCleared && !incoterm) {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_INCOTERM_REQUIRED", 400, "Incoterm required for import PO");
     }
     if (gstTerms && !GST_TERMS.has(gstTerms)) {

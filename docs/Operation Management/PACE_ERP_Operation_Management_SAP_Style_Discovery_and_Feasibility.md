@@ -26192,8 +26192,8 @@ Case: an overseas company (e.g. Wacker Chemie Korea) ships to its Indian entity 
 clears customs and bills PACE with GST. The route time is an import's.
 
 - Same as High Sea Sale (HSS): ticked per PO on a Domestic vendor, Mother Company (an Import vendor,
-  pre-filled from the vendor's Default Mother Company), Import CSN, port of discharge, incoterm,
+  pre-filled from the vendor's Default Mother Company), Import CSN, port of discharge,
   Mother Company's Import Lead Time.
 - Different from HSS: invoice verification taxes it like a domestic invoice (CGST+SGST / IGST from
-  GSTINs). BOE fields stay blank.
+  GSTINs). BOE fields stay blank. No incoterm, shipment mode or customs movement on the PO.
 - Unticked POs of the same vendor stay plain domestic.
