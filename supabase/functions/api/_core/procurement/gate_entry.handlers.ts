@@ -9,6 +9,7 @@
  */
 
 import type { ContextResolution } from "../../_pipeline/context.ts";
+import { DISPATCH_BACKLOG_GRACE_PERIOD_END } from "../../_shared/dispatchBacklogWindow.ts";
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { todayIsoInKolkata } from "../../_shared/dateUtils.ts";
 import { errorResponse, okResponse } from "../response.ts";
@@ -79,9 +80,19 @@ function addDaysIso(isoDate: string, days: number): string | null {
   return normalized === isoDate || days !== 0 ? normalized : null;
 }
 
+// Pending November arrivals (business owner, 2026-12-23): until the backlog
+// cut-off, GE dates open from 1 Nov; after it, the usual 20 days.
+const GE_BACKLOG_OPEN_FROM = "2026-11-01";
+
+function geDateMinimum(today: string): string | null {
+  const rolling = addDaysIso(today, -20);
+  if (!rolling || today > DISPATCH_BACKLOG_GRACE_PERIOD_END) return rolling;
+  return rolling < GE_BACKLOG_OPEN_FROM ? rolling : GE_BACKLOG_OPEN_FROM;
+}
+
 function isAllowedGeDate(geDate: string): boolean {
   const today = todayIsoDate();
-  const minimum = addDaysIso(today, -20);
+  const minimum = geDateMinimum(today);
   return Boolean(
     minimum
     && /^\d{4}-\d{2}-\d{2}$/.test(geDate)
@@ -736,7 +747,7 @@ export async function createGateEntryHandler(
       return procurementErrorResponse(req, ctx, "GE_CREATE_INVALID", 400, "Company, vehicle, gate staff, and lines are required.");
     }
     if (!isAllowedGeDate(geDate)) {
-      return procurementErrorResponse(req, ctx, "GE_DATE_OUT_OF_RANGE", 400, "GE date must be between today and the previous 20 calendar days.");
+      return procurementErrorResponse(req, ctx, "GE_DATE_OUT_OF_RANGE", 400, `GE date must be between ${geDateMinimum(todayIsoDate())} and today.`);
     }
     try {
       await assertCompanyScope(ctx, companyId);
@@ -1266,7 +1277,7 @@ export async function updateGateEntryHandler(
     const driverName = toTrimmedString(body.driver_name);
     const remarks = toTrimmedString(body.remarks);
     if (geDate && !isAllowedGeDate(geDate)) {
-      return procurementErrorResponse(req, ctx, "GE_DATE_OUT_OF_RANGE", 400, "GE date must be between today and the previous 20 calendar days.");
+      return procurementErrorResponse(req, ctx, "GE_DATE_OUT_OF_RANGE", 400, `GE date must be between ${geDateMinimum(todayIsoDate())} and today.`);
     }
     if (geDate) headerPatch.ge_date = geDate;
     if (vehicleNumber) headerPatch.vehicle_number = vehicleNumber;

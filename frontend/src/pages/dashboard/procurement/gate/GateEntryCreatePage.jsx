@@ -35,9 +35,16 @@ function addDaysIso(isoDate, days) {
   return date.toISOString().slice(0, 10);
 }
 
+// Mirrors geDateMinimum() in gate_entry.handlers.ts.
+function geDateMinimum(today) {
+  const rolling = addDaysIso(today, -20);
+  if (today > "2026-12-25") return rolling;
+  return rolling < "2026-11-01" ? rolling : "2026-11-01";
+}
+
 function isAllowedGeEntryDate(value) {
   const today = todayIso();
-  const minimum = addDaysIso(today, -20);
+  const minimum = geDateMinimum(today);
   return /^\d{4}-\d{2}-\d{2}$/.test(value || "") && value >= minimum && value <= today;
 }
 
@@ -597,7 +604,7 @@ export default function GateEntryCreatePage() {
       return;
     }
     if (!isAllowedGeEntryDate(entryDate)) {
-      setError(`GE date must be between ${addDaysIso(todayIso(), -20)} and ${todayIso()}.`);
+      setError(`GE date must be between ${geDateMinimum(todayIso())} and ${todayIso()}.`);
       return;
     }
     if (!grossWeight || Number(grossWeight) <= 0) {
@@ -1143,13 +1150,13 @@ export default function GateEntryCreatePage() {
                   ref={dateRef}
                   type="date"
                   value={entryDate}
-                  min={addDaysIso(todayIso(), -20)}
+                  min={geDateMinimum(todayIso())}
                   max={todayIso()}
                   onChange={(e) => {
                     const value = e.target.value;
                     setEntryDate(value);
                     if (value && !isAllowedGeEntryDate(value)) {
-                      setError(`GE date must be between ${addDaysIso(todayIso(), -20)} and ${todayIso()}.`);
+                      setError(`GE date must be between ${geDateMinimum(todayIso())} and ${todayIso()}.`);
                     } else {
                       setError("");
                     }
