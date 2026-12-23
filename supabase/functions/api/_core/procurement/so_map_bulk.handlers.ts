@@ -267,6 +267,8 @@ export async function previewSoMapBulkUploadHandler(req: Request, ctx: Procureme
       ? await serviceRoleClient.schema("erp_procurement").from("sales_order")
           .select("id, so_number, customer_po_number, company_id, dispatch_type, is_dd_dispatch, bill_to_vdc_id, bill_to_state, status")
           .in("customer_po_number", soNumbers)
+          // A cancelled duplicate must never win over the live SO.
+          .neq("status", "CANCELLED")
       : { data: [] as JsonRecord[], error: null };
     if (soError) return soMapBulkErrorResponse(req, ctx, "SO_MAP_BULK_SO_LOOKUP_FAILED", 500, "Unable to resolve External SO Numbers.");
     const soByNumber = new Map<string, JsonRecord>();
