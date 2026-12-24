@@ -113,6 +113,10 @@ import {
   getMtsRequirementReportHandler,
   saveMtsRequirementPoliciesHandler,
 } from "../_core/procurement/mts_requirement.handlers.ts";
+import {
+  getMaterialReqOptionsHandler,
+  postMaterialReqReportHandler,
+} from "../_core/procurement/material_requirement_by_group.handlers.ts";
 import { getMtsGroupUsageOrderHandler, saveMtsGroupUsageOrderHandler } from "../_core/procurement/mts_group_usage_order.handlers.ts";
 import { getMtsGroupPolicyHandler, saveMtsGroupPolicyHandler } from "../_core/procurement/mts_group_policy.handlers.ts";
 import {
@@ -172,6 +176,16 @@ import {
   getStockValuationHandler,
 } from "../_core/procurement/stock_reports.handlers.ts";
 import { getDispatchReportHandler } from "../_core/procurement/dispatch_report.handlers.ts";
+import {
+  getFgMovementOptionsHandler,
+  getFgMovementPlacesHandler,
+  getFgMovementReportHandler,
+} from "../_core/procurement/fg_movement_report.handlers.ts";
+import {
+  getGrnReceivingReportHandler,
+  getPoStatusReportHandler,
+  getPoItemStockReportHandler,
+} from "../_core/procurement/po_receiving_reports.handlers.ts";
 import {
   listManualCostingRowsHandler,
   getManualCostingRowHandler,
@@ -395,6 +409,7 @@ import {
   approvePOHandler,
   approvePOOrderGroupHandler,
   cancelPOHandler,
+  reinstatePOHandler,
   confirmPOHandler,
   confirmPOOrderGroupHandler,
   createPOHandler,
@@ -545,6 +560,7 @@ import {
   approveSTOHandler,
   approveSTOAmendmentHandler,
   cancelSTOHandler,
+  reinstateSTOHandler,
   setStoCrcpHandler,
   setStoEffectiveDateHandler,
   amendSTOHandler,
@@ -871,6 +887,10 @@ export async function dispatchProcurementRoutes(
       return await getMtsPlanProductionCompanyHandler(req, ctx);
     case "POST:/api/procurement/mts-plan/production-company":
       return await saveMtsPlanProductionCompanyHandler(req, ctx);
+    case "GET:/api/procurement/material-requirement-by-group/options":
+      return await getMaterialReqOptionsHandler(req, ctx);
+    case "POST:/api/procurement/material-requirement-by-group/report":
+      return await postMaterialReqReportHandler(req, ctx);
     case "GET:/api/procurement/mts-requirement/access":
       return await getMtsRequirementAccessHandler(req, ctx);
     case "GET:/api/procurement/mts-requirement/report":
@@ -975,6 +995,18 @@ export async function dispatchProcurementRoutes(
       return await getCurrentStockMachineWiseHandler(req, ctx);
     case "GET:/api/procurement/dispatch-report":
       return await getDispatchReportHandler(req, ctx);
+    case "GET:/api/procurement/po-status-report":
+      return await getPoStatusReportHandler(req, ctx);
+    case "GET:/api/procurement/po-item-stock-report":
+      return await getPoItemStockReportHandler(req, ctx);
+    case "GET:/api/procurement/grn-receiving-report":
+      return await getGrnReceivingReportHandler(req, ctx);
+    case "GET:/api/procurement/fg-movement-report":
+      return await getFgMovementReportHandler(req, ctx);
+    case "GET:/api/procurement/fg-movement-report/places":
+      return await getFgMovementPlacesHandler(req, ctx);
+    case "GET:/api/procurement/fg-movement-report/options":
+      return await getFgMovementOptionsHandler(req, ctx);
     case "GET:/api/procurement/batch-costing-report":
       return await getBatchCostingReportHandler(req, ctx);
     case "GET:/api/procurement/reco-data":
@@ -1866,6 +1898,10 @@ export async function dispatchProcurementRoutes(
     return await cancelSTOHandler(req, ctx);
   }
 
+  if (/^\/api\/procurement\/stos\/[^/]+\/reinstate$/.test(pathname) && req.method === "POST") {
+    return await reinstateSTOHandler(req, ctx);
+  }
+
   if (/^\/api\/procurement\/stos\/[^/]+\/crcp$/.test(pathname) && req.method === "PATCH") {
     return await setStoCrcpHandler(req, ctx);
   }
@@ -1968,6 +2004,10 @@ export async function dispatchProcurementRoutes(
 
   if (/^\/api\/procurement\/purchase-orders\/[^/]+\/cancel$/.test(pathname) && req.method === "POST") {
     return await cancelPOHandler(req, ctx);
+  }
+
+  if (/^\/api\/procurement\/purchase-orders\/[^/]+\/reinstate$/.test(pathname) && req.method === "POST") {
+    return await reinstatePOHandler(req, ctx);
   }
 
   if (/^\/api\/procurement\/purchase-orders\/[^/]+\/lines\/[^/]+\/knock-off$/.test(pathname) && req.method === "POST") {

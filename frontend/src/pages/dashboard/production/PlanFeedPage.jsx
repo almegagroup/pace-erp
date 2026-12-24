@@ -31,7 +31,7 @@ import {
   getUnmappedStock, checkOrderedStroke, listStrokeOptions, listPackingOrders,
   listMtestSkus,
 } from "./prodApi.js";
-import { createCustomerAddress, listMaterials, updateCustomer, listCustomerAddresses } from "../om/omApi.js";
+import { createCustomerAddress, listMaterials, listCustomerAddresses } from "../om/omApi.js";
 import { getManualDocumentDateBounds, isManualDocumentDateWithinWindow, MANUAL_DOCUMENT_DATE_WINDOW_MESSAGE } from "../../../utils/manualDocumentDateWindow.js";
 
 const EMPTY_ARRAY = [];
@@ -56,6 +56,8 @@ const DATE_RANGE_COLUMNS = [
   { key: "scheduled_delivery_date", label: "Del. Date" },
   { key: "order_confirmation_date", label: "Order Confirmation Date" },
   { key: "formula_confirmation_date", label: "Formula Confirmation Date" },
+  { key: "mapped_batch_po_dates", label: "Batch PO Date" },
+  { key: "mapped_batch_verify_dates", label: "Batch Verify Date" },
   { key: "delivery_order_dates", label: "DO Date" },
   { key: "dispatch_dates", label: "Dispatch Date" },
 ];
@@ -71,6 +73,9 @@ function extractRowDatesForColumn(row, columnKey) {
       return (row.delivery_orders ?? []).map((entry) => entry.dc_date).filter(Boolean);
     case "dispatch_dates":
       return (row.dispatch_dates ?? []).filter(Boolean);
+    case "mapped_batch_po_dates":
+    case "mapped_batch_verify_dates":
+      return (row[columnKey] ?? []).filter(Boolean);
     default:
       return [];
   }
@@ -112,6 +117,7 @@ const ERRORS = {
   PROD_PLAN_FEED_SKU_LOCKED: "SKU/Description are locked — Packing PO(s) are already allocated to this FO.",
   PROD_PLAN_FEED_CANCELLED: "Cancelled FO cannot be edited.",
   PROD_PLAN_FEED_ALLOCATION_EXCEEDS_STOCK: "Allocation exceeds this Packing PO's available qty.",
+  PROD_PLAN_FEED_ALLOCATION_BELOW_SO_MAP_CONSUMED: "Part of this allocation is already used in SO Map — only the balance can be unmapped.",
   PROD_PLAN_FEED_MATERIAL_MISMATCH: "Packing PO material differs from this FO's SKU.",
   PROD_PLAN_FEED_ITEM_MATERIAL_MISMATCH: "Packing PO material differs from the selected FO item.",
   PROD_PLAN_FEED_ITEM_ALLOCATION_EXCEEDS_ORDERED: "Allocation exceeds the selected FO item's ordered quantity.",
@@ -287,6 +293,18 @@ function summaryGroupedLines(values, groupSize = 3) {
   for (let i = 0; i < list.length; i += groupSize) lines.push(list.slice(i, i + groupSize).join(", "));
   return lines.map((line, index) => <div key={index}>{line}</div>);
 }
+// Batch PO / Verify dates run parallel to mapped_batch_numbers. One mapped
+// batch shows just the date; several show "batch: date" so each is traceable,
+// and a batch not verified yet shows "Pending" (Verify column only).
+function batchDateTexts(row, field) {
+  const batches = row?.mapped_batch_numbers ?? [];
+  const dates = row?.[field] ?? [];
+  if (batches.length === 0) return [];
+  return batches.map((batch, index) => {
+    const date = dates[index] || (field === "mapped_batch_verify_dates" ? "Pending" : "--");
+    return batches.length > 1 ? `${batch}: ${date}` : date;
+  });
+}
 function gridCellValue(row, column) {
   return String(typeof column.copyValue === "function" ? column.copyValue(row) : row?.[column.key] ?? "");
 }
@@ -376,7 +394,7 @@ export default function PlanFeedPage() {
   // when the chosen party genuinely is MTEST (found live 2026-09-26,
   // business owner: fields never appeared because isMtestCreate was wrongly
   // reused here from the filter-dropdown flag).
-  const isMtestCreateParty = normalizeFoCustomerType(selectedParty?.fo_customer_type) === "MTEST";
+  const isMtestCreateParty = isMtestCreate;
 
   // A party can have multiple addresses/sites. The address is a Ship-To
   // reference for the FO creator and the final Direct-dispatch Ship-To.
@@ -494,19 +512,19 @@ export default function PlanFeedPage() {
   const [partyTypeEdit, setPartyTypeEdit] = useState(false);
   const [partyTypeSaving, setPartyTypeSaving] = useState(false);
 
-  async function handleUpdatePartyType(partyId, newType) {
-    if (!partyId) return;
+  // Edit FO: the type belongs to THIS FO (stored on plan_feed), so changing it
+  // here must not touch the party -- other FOs of the same party stay as they are.
+  async function handleUpdateFoType(newType) {
+    if (!editData?.id || !newType) return;
     setPartyTypeSaving(true);
     try {
-      await updateCustomer({ id: partyId, fo_customer_type: newType || "" });
-      const normalizedType = normalizeFoCustomerType(newType);
-      setSelectedFormParty((customer) => customer?.id === partyId ? { ...customer, fo_customer_type: normalizedType } : customer);
-      setSelectedEditParty((customer) => customer?.id === partyId ? { ...customer, fo_customer_type: normalizedType } : customer);
-      await qc.invalidateQueries({ queryKey: ["plan-feed-customer-search"] });
+      await updatePlanFeed(editData.id, { fo_customer_type: newType });
+      await loadEditFo(editData.id);
+      qc.invalidateQueries({ queryKey: ["prod-plan-feed-summary"] });
       setPartyTypeEdit(false);
-      toast("Party's FO Type updated.");
+      toast("This FO's type updated.");
     } catch (err) {
-      toast(err.message || "Update failed.", "error");
+      toast(friendlyErr(err.code ?? err.message), "error");
     } finally {
       setPartyTypeSaving(false);
     }
@@ -515,6 +533,10 @@ export default function PlanFeedPage() {
   async function handleCreate(e) {
     e.preventDefault();
     if (!effectiveCompanyId) return;
+    if (!poTypeFilter) {
+      toast("Select the PO Type for this FO.", "error");
+      return;
+    }
     if (!form.fo_number.trim() || !form.party_id || !selectedAddressId || !form.sku.trim() || !form.description.trim()
       || !form.ordered_qty_kg || !form.pack_qty || !form.order_date || !form.scheduled_delivery_date) {
       toast("Complete every FO field except Ordered Stroke before saving.", "error");
@@ -532,6 +554,7 @@ export default function PlanFeedPage() {
     try {
       await createPlanFeed({
         company_id: effectiveCompanyId,
+        fo_customer_type: poTypeFilter,
         fo_number: form.fo_number,
         order_serial_number: form.order_serial_number || undefined,
         party_id: form.party_id || undefined,
@@ -937,6 +960,10 @@ export default function PlanFeedPage() {
     { key: "fo_customer_type", label: "PO Type", width: "100px", copyValue: (r) => foCustomerTypeLabel(r.fo_customer_type), render: (r) => foCustomerTypeLabel(r.fo_customer_type) },
     { key: "party_name", label: "Party", width: "180px" },
     { key: "party_town", label: "Town", width: "100px" },
+    { key: "customer_site_name", label: "Customer Site Name", width: "150px", render: (r) => r.customer_site_name || "--" },
+    { key: "customer_address", label: "Customer Address", width: "260px", render: (r) => r.customer_address || "--" },
+    { key: "company_code", label: "Company Code", width: "100px", render: (r) => <span className="font-mono">{r.company_code || "--"}</span> },
+    { key: "company_name", label: "Company Name", width: "190px", render: (r) => r.company_name || "--" },
     { key: "sku", label: "SKU", width: "110px", render: (r) => <span className="font-mono">{r.sku || "--"}</span> },
     // Business owner ask (2026-09-05) -- the material's own Document Name
     // (already saved as plan_feed.description at Create time, auto-filled
@@ -952,6 +979,8 @@ export default function PlanFeedPage() {
     { key: "pack_qty", label: "Pack Qty", width: "75px", align: "right", copyValue: (r) => r.pack_qty ?? "--", excelValue: (r) => (r.pack_qty ?? "" ) === "" ? "" : Number(r.pack_qty), render: (r) => <span className="font-mono">{r.pack_qty ?? "--"}</span> },
     { key: "allocated_qty_kg", label: "Mapped KG", width: "95px", align: "right", copyValue: (r) => fmt(r.allocated_qty_kg), excelValue: (r) => Number(r.allocated_qty_kg ?? 0), numFmt: "#,##0.000", render: (r) => <span className="font-mono">{fmt(r.allocated_qty_kg)}</span> },
     { key: "mapped_batches", label: "Mapped Batch No(s)", width: "190px", copyValue: (r) => summaryListText(r.mapped_batch_numbers), render: (r) => <span className="font-mono">{summaryListText(r.mapped_batch_numbers) || "--"}</span> },
+    { key: "mapped_batch_po_dates", label: "Batch PO Date", width: "130px", copyValue: (r) => summaryListText(batchDateTexts(r, "mapped_batch_po_dates")), render: (r) => batchDateTexts(r, "mapped_batch_po_dates").length ? <span className="font-mono leading-5">{summaryGroupedLines(batchDateTexts(r, "mapped_batch_po_dates"), 1)}</span> : "--" },
+    { key: "mapped_batch_verify_dates", label: "Batch Verify Date", width: "130px", copyValue: (r) => summaryListText(batchDateTexts(r, "mapped_batch_verify_dates")), render: (r) => batchDateTexts(r, "mapped_batch_verify_dates").length ? <span className="font-mono leading-5">{summaryGroupedLines(batchDateTexts(r, "mapped_batch_verify_dates"), 1)}</span> : "--" },
     { key: "production_status", label: "Production", width: "120px", copyValue: (r) => r.production_status?.replaceAll("_", " ") ?? "--", render: (r) => <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${productionStatusTone(r.production_status)}`}>{r.production_status?.replaceAll("_", " ")}</span> },
     { key: "dispatched_qty_kg", label: "Dispatched KG", width: "100px", align: "right", copyValue: (r) => fmt(r.dispatched_qty_kg), excelValue: (r) => Number(r.dispatched_qty_kg ?? 0), numFmt: "#,##0.000", render: (r) => <span className="font-mono text-emerald-700">{fmt(r.dispatched_qty_kg)}</span> },
     { key: "dispatch_status", label: "Dispatch", width: "130px", copyValue: (r) => r.dispatch_status?.replaceAll("_", " ") ?? "--", render: (r) => <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${dispatchStatusTone(r.dispatch_status)}`}>{r.dispatch_status?.replaceAll("_", " ")}</span> },
@@ -1059,12 +1088,13 @@ export default function PlanFeedPage() {
               <input className="border border-slate-300 rounded px-2 py-1.5 text-sm font-mono" value={form.order_serial_number} onChange={e => setForm(f => ({ ...f, order_serial_number: e.target.value }))} placeholder="Optional" />
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-xs text-slate-600 font-medium">PO Type (for Party filter)</label>
+              <label className="text-xs text-slate-600 font-medium">PO Type <span className="text-rose-500">*</span></label>
               <ErpComboboxField
                 value={poTypeFilter}
                 onChange={setPoTypeFilter}
                 options={FO_CUSTOMER_TYPES}
-                placeholder="-- All parties --"
+                placeholder="-- Select PO Type --"
+                hideBlank
               />
             </div>
 
@@ -1073,7 +1103,6 @@ export default function PlanFeedPage() {
               <PlanFeedCustomerPicker
                 value={form.party_id}
                 companyId={effectiveCompanyId}
-                foCustomerType={poTypeFilter}
                 selectedCustomer={selectedParty}
                 onChange={(v, customer) => {
                   setSelectedAddressId("");
@@ -1085,24 +1114,6 @@ export default function PlanFeedPage() {
               <button type="button" onClick={() => setNewPartyOpen((v) => !v)} className="text-[11px] text-sky-600 underline self-start">
                 + New party
               </button>
-              {selectedParty && (
-                partyTypeEdit ? (
-                  <div className="flex items-center gap-2 mt-1">
-                    <ErpComboboxField
-                      value={selectedParty.fo_customer_type || ""}
-                      onChange={(v) => handleUpdatePartyType(selectedParty.id, v)}
-                      options={FO_CUSTOMER_TYPES}
-                      placeholder="-- Not an FO party --"
-                      disabled={partyTypeSaving}
-                    />
-                    <button type="button" onClick={() => setPartyTypeEdit(false)} className="text-[11px] text-slate-500 underline">Done</button>
-                  </div>
-                ) : (
-                  <button type="button" onClick={() => setPartyTypeEdit(true)} className="text-[11px] text-slate-500 underline self-start mt-1">
-                    This party's FO Type: <strong>{selectedParty.fo_customer_type || "not set"}</strong> — change here
-                  </button>
-                )
-              )}
             </div>
             <div className="flex flex-col gap-1">
               <label className="text-xs text-slate-600 font-medium">Party Address <span className="text-rose-500">*</span></label>
@@ -1440,17 +1451,17 @@ export default function PlanFeedPage() {
                       partyTypeEdit ? (
                         <div className="flex items-center gap-2 mt-1">
                           <ErpComboboxField
-                            value={editParty.fo_customer_type || ""}
-                            onChange={(v) => handleUpdatePartyType(editDraft.party_id, v)}
+                            value={normalizeFoCustomerType(editData?.party?.fo_customer_type)}
+                            onChange={handleUpdateFoType}
                             options={FO_CUSTOMER_TYPES}
-                            placeholder="-- Not an FO party --"
-                            disabled={partyTypeSaving}
+                            hideBlank
+                            disabled={partyTypeSaving || !canEditStandardPlanFeed}
                           />
                           <button type="button" onClick={() => setPartyTypeEdit(false)} className="text-[11px] text-slate-500 underline">Done</button>
                         </div>
                       ) : (
                         <button type="button" onClick={() => setPartyTypeEdit(true)} className="text-[11px] text-slate-500 underline self-start mt-1">
-                          This party's FO Type: <strong>{editParty.fo_customer_type || "not set"}</strong> — change here
+                          This FO's Type: <strong>{foCustomerTypeLabel(editData?.party?.fo_customer_type) || "not set"}</strong> — change here
                         </button>
                       )
                     )}
@@ -1710,6 +1721,8 @@ export default function PlanFeedPage() {
                         <th className="text-right py-2 px-3 border-b">Num Packs</th>
                         <th className="text-right py-2 px-3 border-b">PO Qty</th>
                         <th className="text-right py-2 px-3 border-b">Allocated (KG)</th>
+                        <th className="text-right py-2 px-3 border-b">Locked (SO Map)</th>
+                        <th className="text-right py-2 px-3 border-b">Can Unmap</th>
                         <th className="text-right py-2 px-3 border-b">Room to Increase</th>
                         <th className="py-2 px-3 border-b"></th>
                       </tr>
@@ -1718,6 +1731,8 @@ export default function PlanFeedPage() {
                       {(editData.allocations ?? []).map((a) => {
                         const po = a.packing_order ?? {};
                         const maxAllocatedQty = Number(po.max_allocated_qty_kg ?? po.available_qty_kg_excl_this_fo ?? 0);
+                        const minAllocatedQty = Number(a.min_allocated_qty_kg ?? 0);
+                        const unmappableQty = Number(a.unmappable_qty_kg ?? a.allocated_qty_kg ?? 0);
                         return (
                           <tr key={a.id} className="border-b border-slate-100">
                       <td className="py-2 px-3 font-mono">{po.po_number}</td>
@@ -1731,6 +1746,7 @@ export default function PlanFeedPage() {
                             <td className="py-2 px-3 text-right">
                               <input
                                 type="number" step="0.01" defaultValue={a.allocated_qty_kg}
+                                min={minAllocatedQty}
                                 max={maxAllocatedQty}
                                 className="w-28 border border-slate-300 rounded px-2 py-1 text-sm font-mono text-right"
                                 onBlur={(e) => {
@@ -1740,17 +1756,27 @@ export default function PlanFeedPage() {
                                 }}
                               />
                             </td>
+                            <td className="py-2 px-3 text-right font-mono text-slate-600">{fmt(minAllocatedQty)}</td>
+                            <td className="py-2 px-3 text-right font-mono text-sky-700">{fmt(unmappableQty)}</td>
                             <td className="py-2 px-3 text-right font-mono text-emerald-700">
                               {fmt(Math.max(0, maxAllocatedQty - Number(a.allocated_qty_kg)))}
                             </td>
                             <td className="py-2 px-3">
-                              <button type="button" onClick={() => handleAllocationQtyChange(a, 0)} className="text-rose-600 text-xs underline">Unmap</button>
+                              <button
+                                type="button"
+                                disabled={unmappableQty <= 0}
+                                title={minAllocatedQty > 0 ? `Unmaps ${fmt(unmappableQty)} KG; ${fmt(minAllocatedQty)} KG stays (used in SO Map)` : "Unmap this Packing PO"}
+                                onClick={() => handleAllocationQtyChange(a, minAllocatedQty)}
+                                className="text-rose-600 text-xs underline disabled:text-slate-400 disabled:no-underline"
+                              >
+                                {minAllocatedQty > 0 ? `Unmap ${fmt(unmappableQty)}` : "Unmap"}
+                              </button>
                             </td>
                           </tr>
                         );
                       })}
                       {(editData.allocations ?? []).length === 0 && (
-                        <tr><td colSpan={11} className="py-4 text-center text-slate-400 text-sm">No Packing PO allocated yet.</td></tr>
+                        <tr><td colSpan={13} className="py-4 text-center text-slate-400 text-sm">No Packing PO allocated yet.</td></tr>
                       )}
                     </tbody>
                   </table>

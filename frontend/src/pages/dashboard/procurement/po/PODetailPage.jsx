@@ -19,6 +19,7 @@ import {
   addPoLots,
   amendPurchaseOrder,
   cancelPurchaseOrder,
+  reinstatePurchaseOrder,
   confirmPurchaseOrder,
   getPoFilterOptions,
   getPurchaseOrder,
@@ -323,7 +324,9 @@ export default function PODetailPage() {
   );
   // The PO's own vendor_type decides import vs domestic, not Vendor Master: a High Sea Sale
   // PO is IMPORT even when its vendor is DOMESTIC in the master, and stays IMPORT on edit.
-  const isHssPo = String(po?.import_trade_type || "").toUpperCase() === "HIGH_SEA_SALE";
+  const tradeType = String(po?.import_trade_type || "").toUpperCase();
+  const isVendorClearedPo = tradeType === "VENDOR_CLEARED";
+  const isHssPo = tradeType === "HIGH_SEA_SALE" || isVendorClearedPo;
   const isImportPo = useMemo(
     () => String(po?.vendor_type || selectedVendor?.vendor_type || "").toUpperCase() === "IMPORT",
     [po?.vendor_type, selectedVendor]
@@ -443,6 +446,36 @@ export default function PODetailPage() {
       () => cancelPurchaseOrder(id, { reason }),
       isDraft ? "Item removed from the order." : "Purchase order cancelled."
     );
+  }
+
+  // A cancelled PO comes back under the same number and goes for approval like a new one; its cancelled
+  // CSNs return when it is approved. The backend lists possible replacement POs as a soft warning.
+  async function handleReinstatePo() {
+    const reason = await openActionPrompt({
+      eyebrow: "Purchase Order",
+      title: "Reinstate this PO?",
+      label: "Reinstate reason",
+      message: "The PO returns under the same number and goes for approval like a new one.",
+      required: true,
+    });
+    if (!reason) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await reinstatePurchaseOrder(id, { reason });
+      const replacements = (result?.reinstate_warnings ?? []).map((row) => row.po_number).filter(Boolean);
+      setNotice(
+        replacements.length > 0
+          ? `Reinstate sent for approval. Check first: ${replacements.join(", ")} (same vendor and item, made after the cancel) may already replace it.`
+          : "Reinstate sent for approval."
+      );
+      await refreshDetailQueries();
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : "PROCUREMENT_PO_ACTION_FAILED");
+    } finally {
+      setSaving(false);
+    }
   }
 
   // §3.7 "Bulk PO/STO — Effective Date + Cutoff mechanism" — a Bulk PO with
@@ -611,7 +644,7 @@ export default function PODetailPage() {
       setError("Qty and rate are required.");
       return;
     }
-    if (isImportEditPo && !editForm.incoterm.trim()) {
+    if (isImportEditPo && !isVendorClearedPo && !editForm.incoterm.trim()) {
       setError("Incoterm is required for import purchase orders.");
       return;
     }
@@ -733,6 +766,12 @@ export default function PODetailPage() {
         // Head/Buyer capability), per 87.12A batch-approval design. Anyone
         // who can open a PO's detail page should not also be able to
         // approve it from here, even if they happen to hold an approver role.
+        ...(po?.status === "CANCELLED"
+          ? [{ key: "reinstate", label: "Reinstate PO", tone: "primary", onClick: () => void handleReinstatePo(), disabled: saving }]
+          : []),
+        ...(po?.reinstate_pending === true
+          ? [{ key: "withdraw-reinstate", label: "Withdraw Reinstate", tone: "danger", onClick: () => void handleCancelPo(), disabled: saving }]
+          : []),
         ...(po?.status === "CONFIRMED"
           ? [
               { key: "amend", label: "Amend", tone: "neutral", onClick: () => setAmendmentOpen(true), disabled: saving },
@@ -764,17 +803,18 @@ export default function PODetailPage() {
         <div className="grid gap-4">
           <ErpSectionCard eyebrow="Header" title={`${po.po_number || "-"} | ${vendorMap.get(po.vendor_id)?.vendor_name || po.vendor_id || "-"}`}>
             <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
-              <ErpFieldPreview label="Status" value={po.status} tone={getHeaderStatusTone(po.status)} />
+              <ErpFieldPreview label="Status" value={po.reinstate_pending === true ? `${po.status} (reinstate request)` : po.status} tone={getHeaderStatusTone(po.status)} />
+              {po.reinstate_pending === true ? <ErpFieldPreview label="Reinstate Reason" value={po.reinstate_reason || "-"} /> : null}
               <ErpFieldPreview label="PO Date" value={po.po_date} />
               <ErpFieldPreview label="Company" value={po.company_name || po.company_id} />
               <ErpFieldPreview label="Delivery Type" value={po.delivery_type} />
               {po.order_in_lot ? <ErpFieldPreview label="Order in LOT" value="Yes" /> : null}
               <ErpFieldPreview label="GST Terms" value={po.gst_terms || "Not specified"} />
               <ErpFieldPreview label={deliveryDateLabel} value={po.expected_delivery_date || "—"} />
-              {isImportPo ? (
+              {isImportPo && !isVendorClearedPo ? (
                 <ErpFieldPreview label="Incoterm" value={po.incoterm || "—"} />
               ) : null}
-              {isHssPo ? <ErpFieldPreview label="Import Trade Type" value="High Sea Sale (HSS)" /> : null}
+              {isHssPo ? <ErpFieldPreview label="Import Trade Type" value={tradeType === "VENDOR_CLEARED" ? "Import – cleared by vendor" : "High Sea Sale (HSS)"} /> : null}
               {isHssPo ? (
                 <ErpFieldPreview label="Mother Company" value={po.hss_mother_vendor_name || "None — PO vendor's own import lead time"} />
               ) : null}
@@ -1114,7 +1154,7 @@ export default function PODetailPage() {
                     ))}
                   </select>
                 </label>
-                {isImportEditPo ? (
+                {isImportEditPo && !isVendorClearedPo ? (
                   <label className="grid gap-1 text-xs font-semibold text-slate-700">
                     Incoterm
                     <input

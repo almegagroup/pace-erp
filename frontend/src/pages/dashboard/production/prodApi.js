@@ -118,6 +118,10 @@ export const insertAc06RateSplit = (body) => fetchProd("POST", "/api/production/
 export const deleteAc06RateSplit = (body) => fetchProd("POST", "/api/production/ac06/rates/split/delete", body);
 export const verifyAc06Rates = (body) => fetchProd("POST", "/api/production/ac06/verify", body);
 export const closeAc06Month = (body) => fetchProd("POST", "/api/production/ac06/close", body);
+// §147 Reopen Month -- own routes so Director (REOPEN grant, no CLOSE/RATE grant) can reopen, edit, re-close.
+export const reopenAc06Month = (body) => fetchProd("POST", "/api/production/ac06/reopen", body);
+export const saveAc06ReopenedRates = (body) => fetchProd("POST", "/api/production/ac06/reopen/rates", body);
+export const closeAc06ReopenedMonth = (body) => fetchProd("POST", "/api/production/ac06/reopen/close", body);
 export const getAc06Report = (p) => fetchProd("GET", "/api/production/ac06/report", undefined, p);
 export const getAc06History = (p) => fetchProd("GET", "/api/production/ac06/history", undefined, p);
 // SO01 §133.8-E "Costing Rate Month" dropdown source — months where every AC06 item is verified.

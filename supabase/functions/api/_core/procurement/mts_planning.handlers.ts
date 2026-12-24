@@ -12,6 +12,7 @@ import { resolveUserDisplayNames } from "../../_shared/resolveUserDisplayNames.t
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { okResponse } from "../response.ts";
 import { normalizePlanMonth } from "./mts_customer_plan.logic.ts";
+import { reportKeepDays } from "./mts_level_cover.logic.ts";
 import { buildCalendar, isIsoDate, isTransferFed, monthEnd, moqInBase, orderUnitOf, preferredVendorOrderUom, type PolicyOverride, toMaterialBase } from "./mts_requirement.logic.ts";
 import {
   cachedLoad,
@@ -26,6 +27,7 @@ import {
   requireRequirementViewAccess,
   todayInIndia,
   buildDisplayUnits,
+  loadLatestPoUoms,
 } from "./mts_requirement.handlers.ts";
 import { familyClosure } from "./mts_item_plan.logic.ts";
 import { loadGroupCoveragePolicyVersions } from "./mts_group_policy.handlers.ts";
@@ -486,6 +488,8 @@ async function computePlanningOnce(p: PlanningParams) {
   const carryingOf = (id: string) => req.output.rows.find((r) => r.material_id === id)?.policy?.carrying_rate_per_uom ?? null;
   // Order UoM (owner 2026-10-22): the lot vendor's MM03 Supply UoM, else Material Settings Order UoM.
   const policyOrderUom = new Map(req.output.rows.map((r) => [r.material_id, r.policy?.order_uom_code ?? null]));
+  // Real PO-line units, newest first: last-resort display unit when no master names a usable order unit.
+  const poUoms = await loadLatestPoUoms(p.companyId, universe);
   const orderUnitFor = (id: string, vendorId?: string | null) => orderUnitOf(
     req.materials.get(id),
     vendorId ? (vendorTerms.get(id) ?? []).find((t) => t.vendor_id === vendorId)?.supply_uom_code : null,
@@ -876,7 +880,10 @@ async function computePlanningOnce(p: PlanningParams) {
       const resAPure = resA;
       const lotsA = lotsOf(resA);
       const lotsB = lotsOf(resB);
-      const keep = new Set<string>([input.as_of, ...input.confirmed_arrivals.map((a) => String(a.eta_to_plant)), ...movedArrivals.map((a) => String(a.eta_to_plant)), ...lotsA.map((l) => l.day), ...lotsB.map((l) => l.day)]);
+      const landingDays = [...input.confirmed_arrivals.map((a) => String(a.eta_to_plant)), ...movedArrivals.map((a) => String(a.eta_to_plant)), ...lotsA.map((l) => l.day), ...lotsB.map((l) => l.day)];
+      // Owner 2026-11-18: the report shows each level's cover just BEFORE a landing and just AFTER it, so keep both days exactly. A day in between
+      // is never estimated: the waterfall tops a level up from the pool on days nothing lands, so an estimate would be wrong.
+      const keep = reportKeepDays(input.as_of, landingDays);
       out.push({
         member_ids: members,
         arrivals: input.confirmed_arrivals.map((a) => ({
@@ -1247,7 +1254,7 @@ async function computePlanningOnce(p: PlanningParams) {
     }).sort((x, y) => String(x.rescheduled_eta ?? x.eta_plant ?? "9999").localeCompare(String(y.rescheduled_eta ?? y.eta_plant ?? "9999")) || x.material_name.localeCompare(y.material_name)),
     arrival_flags: projection.arrival_flags.map((f) => ({ ...f, material_name: nameOf(f.material_id), document: eventRef.get(f.source_key) ?? f.source_key })),
     // Owner 2026-10-26: every quantity is shown in this unit (Order UoM); absent = base UoM.
-    display_units: buildDisplayUnits(universe, req.materials, (id) => policyOrderUom.get(id), new Map(universe.map((id) => [id, (vendorTerms.get(id) ?? []).map((t) => t.supply_uom_code ?? "")]))),
+    display_units: buildDisplayUnits(universe, req.materials, (id) => policyOrderUom.get(id), new Map(universe.map((id) => [id, (vendorTerms.get(id) ?? []).map((t) => t.supply_uom_code ?? "")])), poUoms),
     // Owner 2026-10-27: Bulk RM is out of PO22 for now; the Action tab drops these materials and groups.
     transfer_fed_material_ids: [...transferFed],
     bulk_material_ids: [...bulkMaterials],

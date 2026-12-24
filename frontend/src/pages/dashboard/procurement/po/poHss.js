@@ -7,6 +7,9 @@
 // Mother Company pre-fills only when the PO is HSS -- a plain domestic PO never uses it.
 
 export const HSS_TRADE_TYPE = "HIGH_SEA_SALE";
+// Same as HSS, except the vendor clears customs and bills PACE with GST.
+export const VENDOR_CLEARED_TRADE_TYPE = "VENDOR_CLEARED";
+export const MOTHER_TRADE_TYPES = [HSS_TRADE_TYPE, VENDOR_CLEARED_TRADE_TYPE];
 
 export const EMPTY_HSS_FORM = {
   is_hss: false,
@@ -17,12 +20,13 @@ export const EMPTY_HSS_FORM = {
 export function resolveHssState(selectedVendor, form) {
   const vendorIsImport = String(selectedVendor?.vendor_type || "").toUpperCase() === "IMPORT";
   const isImportPo = vendorIsImport || form.is_hss === true;
-  const isHss = isImportPo && form.import_trade_type === HSS_TRADE_TYPE;
+  const isHss = isImportPo && MOTHER_TRADE_TYPES.includes(form.import_trade_type);
   return { vendorIsImport, isImportPo, isHss };
 }
 
+// isHss also covers "cleared by vendor" -- both use the Mother Company fields.
 // Form patch for turning HSS on/off. Turning it on pre-fills the vendor's Default Mother Company.
-export function buildHssPatch(enabled, selectedVendor, vendorIsImport) {
+export function buildHssPatch(enabled, selectedVendor, vendorIsImport, tradeType = HSS_TRADE_TYPE) {
   if (!enabled) {
     return vendorIsImport
       ? { ...EMPTY_HSS_FORM }
@@ -31,7 +35,7 @@ export function buildHssPatch(enabled, selectedVendor, vendorIsImport) {
   const defaultMotherId = String(selectedVendor?.default_hss_mother_vendor_id || "");
   return {
     is_hss: !vendorIsImport,
-    import_trade_type: HSS_TRADE_TYPE,
+    import_trade_type: tradeType,
     has_hss_mother: Boolean(defaultMotherId),
     hss_mother_vendor_id: defaultMotherId,
   };

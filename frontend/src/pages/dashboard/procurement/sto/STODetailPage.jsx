@@ -24,6 +24,7 @@ import {
   approveSTO,
   approveSTOAmendment,
   cancelSTO,
+  reinstateSTO,
   closeSTO,
   confirmSTO,
   confirmSTOReceipt,
@@ -411,6 +412,21 @@ export default function STODetailPage() {
     }
   }
 
+  // A cancelled STO comes back under the same number and goes for approval like a new one; its cancelled CSN
+  // returns when it is approved. (Consignment-distribution STOs cannot be reinstated -- the cancel detached them.)
+  async function handleReinstate() {
+    if (!detail) return;
+    const reason = await openActionPrompt({
+      eyebrow: "STO",
+      title: "Reinstate this STO?",
+      label: "Reinstate reason",
+      message: "The STO returns under the same number and goes for approval like a new one.",
+      required: true,
+    });
+    if (!reason) return;
+    await runAction(() => reinstateSTO(detail.id, { reason }), "Reinstate sent for approval.");
+  }
+
   // Same PO/STO parity fix requested by the business owner: a multi-item STO
   // needed a way to drop one wrong line without touching the rest -- and
   // knocking it off must not silently ignore a CSN already TRN/GED for that
@@ -620,7 +636,10 @@ export default function STODetailPage() {
         ...(canDispatch ? [{ key: "dispatch", label: "Create DO (SO03)", tone: "primary", onClick: () => void handleDispatch(), disabled: saving }] : []),
         ...(canConfirmReceipt ? [{ key: "confirm-receipt", label: saving ? "Confirming..." : "Confirm Receipt", tone: "primary", onClick: () => void handleConfirmReceipt(), disabled: saving }] : []),
         ...(canClose ? [{ key: "close", label: saving ? "Closing..." : "Close STO", tone: "neutral", onClick: () => void handleClose(), disabled: saving }] : []),
-        ...(canCancel ? [{ key: "cancel", label: "Cancel", tone: "danger", onClick: () => void handleCancel(), disabled: saving }] : []),
+        ...(canCancel ? [{ key: "cancel", label: detail?.reinstate_pending === true ? "Withdraw Reinstate" : "Cancel", tone: "danger", onClick: () => void handleCancel(), disabled: saving }] : []),
+        ...(String(detail?.status || "").toUpperCase() === "CANCELLED" && String(detail?.sto_type || "").toUpperCase() !== "CONSIGNMENT_DISTRIBUTION"
+          ? [{ key: "reinstate", label: "Reinstate STO", tone: "primary", onClick: () => void handleReinstate(), disabled: saving }]
+          : []),
         // CRCP (Cross Company) — §3.7 Point 3.2.9: editable at any status
         // except CANCELLED/CLOSED, header-level (unlike PO's per-row flag).
         ...(canEditCrcp
@@ -641,7 +660,8 @@ export default function STODetailPage() {
         <div className="grid gap-4">
           <ErpSectionCard eyebrow="Header" title={detail.sto_number || "STO"}>
             <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
-              <ErpFieldPreview label="Status" value={detail.status || "—"} tone={statusTone(detail.status)} />
+              <ErpFieldPreview label="Status" value={detail.reinstate_pending === true ? `${detail.status} (reinstate request)` : (detail.status || "—")} tone={statusTone(detail.status)} />
+              {detail.reinstate_pending === true ? <ErpFieldPreview label="Reinstate Reason" value={detail.reinstate_reason || "—"} /> : null}
               <ErpFieldPreview label="STO Type" value={detail.sto_type || "—"} />
               <ErpFieldPreview label="STO Date" value={detail.sto_date || "—"} />
               <ErpFieldPreview label="Sending Company" value={companyMap.get(detail.sending_company_id)?.company_name || detail.sending_company_id || "—"} />

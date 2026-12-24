@@ -803,6 +803,7 @@ function buildListRow(
     last_mile_transporter_name: lastMileTransporter
       ? `${lastMileTransporter.transporter_code} — ${lastMileTransporter.transporter_name}`
       : null,
+    rst_number: grn.rst_number ?? null,
     lr_number: grn.lr_number ?? null,
     lr_date: grn.lr_date ?? null,
     bl_number: grn.bl_number ?? null,

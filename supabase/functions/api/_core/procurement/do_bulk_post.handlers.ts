@@ -200,7 +200,17 @@ export async function listBulkPostingQueueHandler(req: Request, ctx: Procurement
     try {
       const transporterLabelById = new Map([...transporterById.entries()].map(([id, row]) => [id, [text(row.transporter_code), text(row.transporter_name)].filter(Boolean).join(" — ")]));
       checksByDc = await computeBulkPostChecks(companyId,
-        rows.map((doc) => ({ ...doc, transporter_label: transporterLabelById.get(text(doc.transporter_id)) ?? null })),
+        rows.map((doc) => {
+          // The invoice groups carry the server's own Tally date rule for this DO.
+          const groups = items.filter((item) => text(item.id) === text(doc.id))
+            .map((item) => groupsByDcLine.get(text(item.line_id))?.group).filter((group) => group !== undefined);
+          return {
+            ...doc,
+            transporter_label: transporterLabelById.get(text(doc.transporter_id)) ?? null,
+            tally_backlog_allowed: groups.length > 0 && groups.every((group) => group.allows_backlog_tally_date),
+            tally_date_floor: groups.length > 0 && groups.every((group) => group.tally_date_floor) ? groups[0].tally_date_floor : null,
+          };
+        }),
         items);
     } catch (checkError) {
       // The checks are advisory; a failure must not hide the queue itself.

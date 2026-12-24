@@ -10,7 +10,7 @@ import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
 import { assertCompanyScope } from "../../_shared/companyScope.ts";
 import { todayIsoInKolkata } from "../../_shared/dateUtils.ts";
-import { isDispatchBacklogGracePeriodOpen } from "../../_shared/dispatchBacklogWindow.ts";
+import { isDdDispatchDateWithinGrace } from "../../_shared/dispatchBacklogWindow.ts";
 import { generateMaterialDocNumber } from "../../_shared/materialDocument.ts";
 import { hasPhysicalInventoryBlock, hasPhysicalInventoryBlockForBatch } from "../../_shared/physicalInventoryBlock.ts";
 import { errorResponse, okResponse } from "../response.ts";
@@ -147,15 +147,7 @@ function isIsoDate(value: string): boolean {
 function isValidDeferredDispatchDate(lrDate: string, dispatchDate: string): boolean {
   if (!isIsoDate(lrDate) || !isIsoDate(dispatchDate)) return false;
   const today = todayIsoInKolkata();
-  if (dispatchDate < lrDate || dispatchDate > today) return false;
-  // The common backlog window stays open through 15 November inclusive. On
-  // 16 November the existing Today-2 validation resumes automatically.
-  if (!isDispatchBacklogGracePeriodOpen(today)) {
-    const floor = new Date(`${today}T00:00:00Z`);
-    floor.setUTCDate(floor.getUTCDate() - 2);
-    return dispatchDate >= floor.toISOString().slice(0, 10);
-  }
-  return true;
+  return dispatchDate >= lrDate && isDdDispatchDateWithinGrace(dispatchDate, today);
 }
 
 /**
@@ -211,7 +203,7 @@ export async function completeVdcPgiOnlyHandler(req: Request, ctx: ProcurementHa
     if (missing.length) return fail(req, ctx, "VDC_PGI_ONLY_FIELDS_INCOMPLETE", 400, `Missing before PGI can post: ${missing.join(", ")}.`);
     const dispatchDate = text(dc.dispatch_date);
     if (!isValidDeferredDispatchDate(text(dc.lr_date), dispatchDate)) {
-      return fail(req, ctx, "VDC_PGI_ONLY_DISPATCH_DATE_INVALID", 400, "Dispatch Date must be on/after LR Date and within the allowed posting window.");
+      return fail(req, ctx, "VDC_PGI_ONLY_DISPATCH_DATE_INVALID", 400, "Dispatch Date must be on/after LR Date, not in the future, and not more than 2 days old (free back date up to 25 Dec 2026).");
     }
 
     const { data: lineData, error: lineError } = await serviceRoleClient

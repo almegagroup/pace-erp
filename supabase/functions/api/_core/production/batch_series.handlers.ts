@@ -98,17 +98,20 @@ async function getMaterialMapByIds(
   const matMap = new Map<string, JsonRecord>();
   if (matIds.length === 0) return matMap;
 
-  const { data: mats, error: matErr } = await serviceRoleClient
-    .schema("erp_master")
-    .from("material_master")
-    .select("id, pace_code, material_name, document_name, shade_code")
-    .in("id", matIds);
-  if (matErr) {
+  let mats: JsonRecord[];
+  try {
+    mats = await fetchInChunks<JsonRecord>(matIds, (idChunk) =>
+      serviceRoleClient
+        .schema("erp_master")
+        .from("material_master")
+        .select("id, pace_code, material_name, document_name, shade_code")
+        .in("id", idChunk));
+  } catch (matErr) {
     console.error(`${logPrefix} material query failed:`, JSON.stringify(matErr));
     throw new Error(errorCode);
   }
 
-  for (const mat of (mats ?? []) as JsonRecord[]) {
+  for (const mat of mats) {
     matMap.set(String(mat.id), mat);
   }
   return matMap;
@@ -123,17 +126,20 @@ async function getMachineMapByIds(
   const machineMap = new Map<string, JsonRecord>();
   if (ids.length === 0) return machineMap;
 
-  const { data, error } = await serviceRoleClient
-    .schema("erp_master")
-    .from("machine_master")
-    .select("id, machine_code, machine_name")
-    .in("id", ids);
-  if (error) {
+  let data: JsonRecord[];
+  try {
+    data = await fetchInChunks<JsonRecord>(ids, (idChunk) =>
+      serviceRoleClient
+        .schema("erp_master")
+        .from("machine_master")
+        .select("id, machine_code, machine_name")
+        .in("id", idChunk));
+  } catch (error) {
     console.error(`${logPrefix} machine query failed:`, JSON.stringify(error));
     throw new Error(errorCode);
   }
 
-  for (const row of (data ?? []) as JsonRecord[]) {
+  for (const row of data) {
     machineMap.set(String(row.id), row);
   }
   return machineMap;
@@ -155,7 +161,11 @@ async function listBatchNumberInstances(params: {
     .order("created_at", { ascending: false });
 
   if (params.companyId) query = query.eq("company_id", params.companyId);
-  if (params.status) query = query.eq("status", params.status);
+  if (params.status) {
+    // Accepts one status or a comma-separated list (e.g. "VOIDED,RELEASED").
+    const statuses = params.status.split(",").map((s) => s.trim()).filter(Boolean);
+    query = statuses.length > 1 ? query.in("status", statuses) : query.eq("status", statuses[0] ?? params.status);
+  }
   if (params.poType) query = query.eq("po_type", params.poType);
 
   const { data, error } = await query;
@@ -631,16 +641,19 @@ export async function listBatchNumbersHandler(req: Request, ctx: ProdHandlerCont
     const processOrderIds = [...new Set(rows.map((row) => row.source_process_order_id).filter(Boolean))];
     let orderMap = new Map<string, JsonRecord>();
     if (processOrderIds.length > 0) {
-      const { data, error } = await serviceRoleClient
-        .schema("erp_production")
-        .from("process_order")
-        .select("id, material_id, stroke_master_id, machine_id")
-        .in("id", processOrderIds);
-      if (error) {
+      let data: JsonRecord[];
+      try {
+        data = await fetchInChunks<JsonRecord>(processOrderIds as string[], (idChunk) =>
+          serviceRoleClient
+            .schema("erp_production")
+            .from("process_order")
+            .select("id, material_id, stroke_master_id, machine_id")
+            .in("id", idChunk));
+      } catch (error) {
         console.error("[batch_series.listBatchNumbers] process-order query failed:", JSON.stringify(error));
         throw new Error("PROD_BATCH_NUMBER_LIST_FAILED");
       }
-      orderMap = new Map(((data ?? []) as JsonRecord[]).map((row) => [String(row.id), row]));
+      orderMap = new Map(data.map((row) => [String(row.id), row]));
     }
 
     const materialMap = await getMaterialMapByIds(
@@ -652,16 +665,19 @@ export async function listBatchNumbersHandler(req: Request, ctx: ProdHandlerCont
     const strokeIds = [...new Set(rows.map((row) => String(orderMap.get(row.source_process_order_id || "")?.stroke_master_id ?? "")).filter(Boolean))];
     const strokeMap = new Map<string, JsonRecord>();
     if (strokeIds.length > 0) {
-      const { data, error } = await serviceRoleClient
-        .schema("erp_production")
-        .from("stroke_master")
-        .select("id, stroke_number")
-        .in("id", strokeIds);
-      if (error) {
+      let data: JsonRecord[];
+      try {
+        data = await fetchInChunks<JsonRecord>(strokeIds, (idChunk) =>
+          serviceRoleClient
+            .schema("erp_production")
+            .from("stroke_master")
+            .select("id, stroke_number")
+            .in("id", idChunk));
+      } catch (error) {
         console.error("[batch_series.listBatchNumbers] stroke query failed:", JSON.stringify(error));
         throw new Error("PROD_BATCH_NUMBER_LIST_FAILED");
       }
-      for (const row of (data ?? []) as JsonRecord[]) {
+      for (const row of data) {
         strokeMap.set(String(row.id), row);
       }
     }

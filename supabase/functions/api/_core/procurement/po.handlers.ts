@@ -21,6 +21,7 @@ import { listPagination, parseListSearchPage } from "../../_shared/list_paginati
 import { gstStateCodeFromGstNumber, gstStateCodeFromState } from "../../_shared/gstStateCodes.ts";
 import { recalculateAndBuildUpdates, recalculateCsnsForPoDeliveryDate } from "./csn.handlers.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
+import { clearStaleCsnReschedules, reinstateErrorStatus } from "./reinstate.shared.ts";
 
 type JsonRecord = Record<string, unknown>;
 type PurchaseOrderRow = Record<string, unknown>;
@@ -53,7 +54,9 @@ const FREIGHT_TERMS = new Set(["FOR", "FREIGHT_SEPARATE", "FREIGHT_AT_ACTUALS", 
 const GST_TERMS = new Set(["INCLUSIVE", "EXCLUSIVE"]);
 const REBATE_RATE_UOM_BASIS = new Set(["BASE_UOM", "PO_UOM"]);
 const SHIPMENT_MODES = new Set(["FCL", "LCL", "AIR", "COURIER"]);
-const IMPORT_TRADE_TYPES = new Set(["DIRECT_IMPORT", "HIGH_SEA_SALE", "BONDED_WAREHOUSE", "EPCG_ADVANCE_AUTH"]);
+const IMPORT_TRADE_TYPES = new Set(["DIRECT_IMPORT", "HIGH_SEA_SALE", "BONDED_WAREHOUSE", "EPCG_ADVANCE_AUTH", "VENDOR_CLEARED"]);
+// Trade types where an Indian vendor's PO is an import and may name a Mother Company.
+const MOTHER_COMPANY_TRADE_TYPES = new Set(["HIGH_SEA_SALE", "VENDOR_CLEARED"]);
 const CUSTOMS_MOVEMENT_TYPES = new Set(["DPD", "CFS", "ICD"]);
 const MUTABLE_AMENDMENT_FIELDS = new Set([
   "ordered_qty",
@@ -1504,25 +1507,30 @@ export async function createPOHandler(
     if (deliveryType === "BULK" && !effectiveStartDate) {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_EFFECTIVE_DATE_REQUIRED", 400, "Effective Start Date is required for Bulk delivery type.");
     }
-    const incoterm = toTrimmedString(body.incoterm) || await getLastUsedIncoterm(vendorId) || null;
-    if (vendorType === "IMPORT" && !incoterm) {
+    // "Import - cleared by vendor": the vendor handles shipping and customs, so incoterm,
+    // shipment mode and customs movement are not captured (port is still needed for lead time).
+    const isVendorCleared = toUpperTrimmedString(body.import_trade_type) === "VENDOR_CLEARED";
+    const incoterm = isVendorCleared
+      ? null
+      : toTrimmedString(body.incoterm) || await getLastUsedIncoterm(vendorId) || null;
+    if (vendorType === "IMPORT" && !isVendorCleared && !incoterm) {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_INCOTERM_REQUIRED", 400, "Incoterm required for import PO");
     }
     const destinationPortId = toTrimmedString(body.destination_port_id) || null;
     if (vendorType === "IMPORT" && !destinationPortId) {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_DESTINATION_PORT_REQUIRED", 400, "Destination port required for import PO");
     }
-    const shipmentMode = toUpperTrimmedString(body.shipment_mode) || null;
+    const shipmentMode = isVendorCleared ? null : toUpperTrimmedString(body.shipment_mode) || null;
     const importTradeType = toUpperTrimmedString(body.import_trade_type) || null;
-    const customsMovementType = toUpperTrimmedString(body.customs_movement_type) || null;
+    const customsMovementType = isVendorCleared ? null : toUpperTrimmedString(body.customs_movement_type) || null;
     if (vendorType === "IMPORT") {
-      if (!shipmentMode || !SHIPMENT_MODES.has(shipmentMode)) {
+      if (!isVendorCleared && (!shipmentMode || !SHIPMENT_MODES.has(shipmentMode))) {
         return procurementErrorResponse(req, ctx, "PROCUREMENT_SHIPMENT_MODE_REQUIRED", 400, "Valid shipment mode required for import PO");
       }
       if (!importTradeType || !IMPORT_TRADE_TYPES.has(importTradeType)) {
         return procurementErrorResponse(req, ctx, "PROCUREMENT_IMPORT_TRADE_TYPE_REQUIRED", 400, "Valid import trade type required for import PO");
       }
-      if (!customsMovementType || !CUSTOMS_MOVEMENT_TYPES.has(customsMovementType)) {
+      if (!isVendorCleared && (!customsMovementType || !CUSTOMS_MOVEMENT_TYPES.has(customsMovementType))) {
         return procurementErrorResponse(req, ctx, "PROCUREMENT_CUSTOMS_MOVEMENT_TYPE_REQUIRED", 400, "Valid customs movement type required for import PO");
       }
     }
@@ -1532,8 +1540,8 @@ export async function createPOHandler(
     // comes from the overseas Mother Company -- an IMPORT vendor in Vendor Master.
     const hssMotherVendorId = toTrimmedString(body.hss_mother_vendor_id) || null;
     if (hssMotherVendorId) {
-      if (vendorType !== "IMPORT" || importTradeType !== "HIGH_SEA_SALE") {
-        return procurementErrorResponse(req, ctx, "PROCUREMENT_HSS_MOTHER_REQUIRES_HSS", 400, "A Mother Company can only be set on a High Sea Sale PO.");
+      if (vendorType !== "IMPORT" || !MOTHER_COMPANY_TRADE_TYPES.has(importTradeType ?? "")) {
+        return procurementErrorResponse(req, ctx, "PROCUREMENT_HSS_MOTHER_REQUIRES_HSS", 400, "A Mother Company can only be set on a High Sea Sale or Import - cleared by vendor PO.");
       }
       if (hssMotherVendorId === vendorId) {
         return procurementErrorResponse(req, ctx, "PROCUREMENT_HSS_MOTHER_SAME_AS_VENDOR", 400, "The Mother Company must be different from the PO vendor.");
@@ -2186,7 +2194,7 @@ export async function updatePOHandler(
     const paymentTermId = toTrimmedString(body.payment_term_id || po.payment_term_id);
     // A High Sea Sale PO is an import PO even when its vendor is DOMESTIC in Vendor Master --
     // an edit must never flip it back to domestic (that would drop its import lead time/CSN flow).
-    const vendorType = toUpperTrimmedString(po.import_trade_type) === "HIGH_SEA_SALE"
+    const vendorType = MOTHER_COMPANY_TRADE_TYPES.has(toUpperTrimmedString(po.import_trade_type))
       ? "IMPORT"
       : toUpperTrimmedString(body.vendor_type || po.vendor_type);
     const deliveryType = toUpperTrimmedString(body.delivery_type || po.delivery_type);
@@ -2195,7 +2203,8 @@ export async function updatePOHandler(
     const rebateRateUomBasis = toUpperTrimmedString(
       body.rebate_rate_uom_basis ?? po.rebate_rate_uom_basis,
     );
-    const incoterm = toTrimmedString(body.incoterm ?? po.incoterm);
+    const isVendorCleared = toUpperTrimmedString(po.import_trade_type) === "VENDOR_CLEARED";
+    const incoterm = isVendorCleared ? "" : toTrimmedString(body.incoterm ?? po.incoterm);
     const hasRebate = body.has_rebate === true;
     const rebateRate = hasRebate
       ? parseNullableNumber(body.rebate_rate ?? po.rebate_rate)
@@ -2208,7 +2217,7 @@ export async function updatePOHandler(
     if (poOrderInLot && deliveryType !== "BULK") {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_LOT_ORDER_BULK_ONLY", 400, "An Order in LOT PO must stay Bulk.");
     }
-    if (vendorType === "IMPORT" && !incoterm) {
+    if (vendorType === "IMPORT" && !isVendorCleared && !incoterm) {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_INCOTERM_REQUIRED", 400, "Incoterm required for import PO");
     }
     if (gstTerms && !GST_TERMS.has(gstTerms)) {
@@ -2501,6 +2510,14 @@ export async function approvePOHandler(
       );
     }
 
+    // A reinstated (previously cancelled) PO gets its own CSNs back instead of new ones.
+    const reinstating = po.reinstate_pending === true;
+    let restoredCsnCount = 0;
+    if (reinstating) {
+      assertNotReinstateRequester(ctx, po);
+      restoredCsnCount = await restoreReinstatedPoCsns(poId, ctx.auth_user_id);
+    }
+
     const { data: updatedPo, error } = await serviceRoleClient
       .schema("erp_procurement")
       .from("purchase_order")
@@ -2536,7 +2553,8 @@ export async function approvePOHandler(
       if (qtyIncreaseRows.length > 0 && body.create_csn_for_qty_increase === true) {
         await createCsnsForQtyIncreaseAmendments(updatedPo as PurchaseOrderRow, await getPOLines(poId), qtyIncreaseRows, ctx.auth_user_id);
       }
-    } else {
+    } else if (restoredCsnCount === 0) {
+      // Never both: a reinstated PO whose cancelled CSNs were restored above already has them.
       await createCsnsForPo(updatedPo as PurchaseOrderRow, await getPOLines(poId), ctx.auth_user_id);
     }
 
@@ -2583,6 +2601,19 @@ export async function rejectPOHandler(
     await assertProcurementHeadRole(ctx, toTrimmedString(po.company_id), toTrimmedString(po.created_by));
     if (toUpperTrimmedString(po.status) !== "PENDING_APPROVAL") {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_PO_APPROVAL_STATE_INVALID", 422, "PO is not pending approval");
+    }
+
+    // A rejected reinstate returns the PO to CANCELLED, never DRAFT.
+    if (po.reinstate_pending === true) {
+      await rejectReinstatedPo(poId, ctx.auth_user_id, remarks);
+      const cancelledPo = await getPOById(poId);
+      const cancelledGroupId = toTrimmedString(cancelledPo?.order_group_id);
+      if (cancelledGroupId) {
+        await syncOrderGroupStatus(cancelledGroupId, ctx.auth_user_id);
+      }
+      return okResponse({
+        data: await enrichProcurementUserDisplays(cancelledPo ?? po),
+      }, ctx.request_id, req);
     }
 
     // Section 145 -- rejecting a Lot Amend drops the pending lot and leaves a live PO CONFIRMED
@@ -2787,7 +2818,6 @@ export async function amendPOHandler(
         const nextOpenQty = Number(Math.max(orderedQty - alreadyReceivedQty, 0).toFixed(6));
         lineUpdates.ordered_qty = orderedQty;
         lineUpdates.open_qty = nextOpenQty;
-        lineUpdates.total_value = Number((orderedQty * Number(targetLine?.unit_rate ?? 0)).toFixed(4));
         // Found live 2026-09-01 (PO ACPL/AD94/2026-27, business owner): open_qty was already
         // being recomputed correctly above, but line_status was left untouched, so an ordered_qty
         // increase after the line had already reached FULLY_RECEIVED left it permanently stuck
@@ -2809,7 +2839,6 @@ export async function amendPOHandler(
           return procurementErrorResponse(req, ctx, "PROCUREMENT_INVALID_LINE_VALUES", 400, "Invalid unit rate");
         }
         lineUpdates.unit_rate = Number(unitRate.toFixed(4));
-        lineUpdates.total_value = Number((Number(targetLine?.ordered_qty ?? 0) * unitRate).toFixed(4));
       } else if (fieldName === "cost_center_id") {
         const costCenterId = toTrimmedString(normalizedValue);
         if (!(await getCostCenterRow(costCenterId))) {
@@ -2831,6 +2860,15 @@ export async function amendPOHandler(
       } else {
         headerUpdates[fieldName] = normalizedValue || null;
       }
+    }
+
+    // total_value must use the EFFECTIVE qty and rate. Computing it inside each field branch used
+    // the line's OLD value for the other factor, so amending qty and rate together left
+    // new rate x old qty (found live 2026-12-16, PO ACPLP2627-0251 line 2: 130000 vs 104000).
+    if (targetLine && (lineUpdates.ordered_qty !== undefined || lineUpdates.unit_rate !== undefined)) {
+      const effectiveQty = Number(lineUpdates.ordered_qty ?? targetLine.ordered_qty ?? 0);
+      const effectiveRate = Number(lineUpdates.unit_rate ?? targetLine.unit_rate ?? 0);
+      lineUpdates.total_value = Number((effectiveQty * effectiveRate).toFixed(4));
     }
 
     if (amendmentEntries.length === 0) {
@@ -3091,6 +3129,22 @@ export async function cancelPOHandler(
       return procurementErrorResponse(req, ctx, "COMPANY_SCOPE_VIOLATION", 403, "You do not have access to this company.");
     }
 
+    // Cancelling a PO whose reinstate request is still pending is a withdrawal: put it back exactly as the
+    // original cancel left it. Re-running the cancel below would re-stamp cancelled_at and orphan the
+    // CSNs' inactive_at match that a later reinstate relies on.
+    if (po.reinstate_pending === true) {
+      const { error: withdrawError } = await serviceRoleClient.schema("erp_procurement").rpc("reinstate_po_reject", {
+        p_po_id: poId, p_actor: ctx.auth_user_id, p_remarks: `Withdrawn: ${reason}`,
+      });
+      if (withdrawError) {
+        console.error("PO_REINSTATE_WITHDRAW_ERROR", JSON.stringify(withdrawError));
+        throw new Error("PROCUREMENT_PO_CANCEL_FAILED");
+      }
+      const withdrawnGroupId = toTrimmedString(po.order_group_id);
+      if (withdrawnGroupId) await syncOrderGroupStatus(withdrawnGroupId, ctx.auth_user_id);
+      return okResponse({ data: await enrichProcurementUserDisplays(await getPOById(poId) ?? po) }, ctx.request_id, req);
+    }
+
     const lines = await getPOLines(poId);
     if (lines.some(lineHasReceipt)) {
       return procurementErrorResponse(req, ctx, "PROCUREMENT_PO_CANCEL_BLOCKED", 400, "PO cannot be cancelled after GRN receipt");
@@ -3163,6 +3217,116 @@ export async function cancelPOHandler(
           ? 400
           : 500;
     return procurementErrorResponse(req, ctx, code, status, "Purchase order cancellation failed");
+  }
+}
+
+// ── Reinstate a cancelled PO (design: docs/superpowers/specs/2026-12-09-po-sto-reinstate-design.md) ──
+
+// The requester of a reinstate may not approve it (SA/GA/Director/ACL-MASTER keep the same blanket override they
+// already have on ordinary PO approval, see approval_override.ts).
+function assertNotReinstateRequester(ctx: ProcurementHandlerContext, po: PurchaseOrderRow): void {
+  if (po.reinstate_pending === true
+    && toTrimmedString(po.reinstate_requested_by) === ctx.auth_user_id
+    && !hasBlanketApprovalOverride(ctx)) {
+    throw new Error("PROCUREMENT_SELF_APPROVAL_FORBIDDEN");
+  }
+}
+
+// Approve side of a reinstate: bring this PO's own cancelled CSNs back (same numbers) and drop their stale
+// planning reschedules. Returns how many CSNs came back; 0 means "none existed, create them the normal way".
+async function restoreReinstatedPoCsns(poId: string, actor: string): Promise<number> {
+  const { data, error } = await serviceRoleClient.schema("erp_procurement").rpc("reinstate_po_restore_csns", {
+    p_po_id: poId, p_actor: actor,
+  });
+  if (error) {
+    console.error("PO_REINSTATE_RESTORE_ERROR", JSON.stringify(error));
+    throw new Error("PROCUREMENT_PO_REINSTATE_RESTORE_FAILED");
+  }
+  const restored = Number(data ?? 0);
+  if (restored > 0) {
+    const { data: csnRows } = await serviceRoleClient.schema("erp_procurement").from("consignment_note").select("id").eq("po_id", poId);
+    await clearStaleCsnReschedules(((csnRows ?? []) as JsonRecord[]).map((row) => toTrimmedString(row.id)), actor);
+  }
+  return restored;
+}
+
+// Reject side: back to CANCELLED, exactly as the cancel left it (never DRAFT).
+async function rejectReinstatedPo(poId: string, actor: string, remarks: string): Promise<void> {
+  const { error } = await serviceRoleClient.schema("erp_procurement").rpc("reinstate_po_reject", {
+    p_po_id: poId, p_actor: actor, p_remarks: remarks,
+  });
+  if (error) {
+    console.error("PO_REINSTATE_REJECT_ERROR", JSON.stringify(error));
+    throw new Error("PROCUREMENT_PO_REJECT_FAILED");
+  }
+}
+
+// Soft warning only: non-cancelled POs of the same vendor made after this one was cancelled that order any of
+// the same materials -- the business owner decides whether one of them already replaced it.
+async function findPossibleReplacementPos(po: PurchaseOrderRow, lines: PurchaseOrderLineRow[]): Promise<JsonRecord[]> {
+  const cancelledAt = toTrimmedString(po.cancelled_at);
+  const materialIds = [...new Set(lines.map((line) => toTrimmedString(line.material_id)).filter(Boolean))];
+  if (!cancelledAt || materialIds.length === 0) return [];
+  const { data: others } = await serviceRoleClient.schema("erp_procurement").from("purchase_order")
+    .select("id, po_number, status")
+    .eq("company_id", toTrimmedString(po.company_id)).eq("vendor_id", toTrimmedString(po.vendor_id))
+    .neq("id", toTrimmedString(po.id)).neq("status", "CANCELLED").gt("created_at", cancelledAt).limit(50);
+  const candidates = (others ?? []) as JsonRecord[];
+  if (candidates.length === 0) return [];
+  const { data: otherLines } = await serviceRoleClient.schema("erp_procurement").from("purchase_order_line")
+    .select("po_id, material_id").in("po_id", candidates.map((row) => toTrimmedString(row.id))).in("material_id", materialIds);
+  const matching = new Set(((otherLines ?? []) as JsonRecord[]).map((row) => toTrimmedString(row.po_id)));
+  return candidates.filter((row) => matching.has(toTrimmedString(row.id)))
+    .map((row) => ({ po_number: row.po_number, status: row.status }));
+}
+
+export async function reinstatePOHandler(
+  req: Request,
+  ctx: ProcurementHandlerContext,
+): Promise<Response> {
+  try {
+    assertProcurementReadRole(ctx);
+
+    const poId = getPoIdFromPath(req);
+    const body = await parseBody(req);
+    const reason = toTrimmedString(body.reason);
+    if (!reason) {
+      return procurementErrorResponse(req, ctx, "PO_REINSTATE_REASON_REQUIRED", 400, "Reinstate reason is required");
+    }
+
+    const po = await getPOById(poId);
+    if (!po) {
+      return procurementErrorResponse(req, ctx, "PROCUREMENT_PO_NOT_FOUND", 404, "Purchase order not found");
+    }
+    try {
+      await assertCompanyScope(ctx, toTrimmedString(po.company_id));
+    } catch {
+      return procurementErrorResponse(req, ctx, "COMPANY_SCOPE_VIOLATION", 403, "You do not have access to this company.");
+    }
+
+    const warnings = await findPossibleReplacementPos(po, await getPOLines(poId));
+    const { error } = await serviceRoleClient.schema("erp_procurement").rpc("reinstate_po_request", {
+      p_po_id: poId, p_reason: reason, p_actor: ctx.auth_user_id,
+    });
+    if (error) {
+      throw new Error(String(error.message ?? "PROCUREMENT_PO_REINSTATE_FAILED").split("\n")[0]);
+    }
+
+    const updatedPo = await getPOById(poId);
+    const orderGroupId = toTrimmedString(updatedPo?.order_group_id);
+    if (orderGroupId) {
+      await syncOrderGroupStatus(orderGroupId, ctx.auth_user_id);
+    }
+
+    // The warnings ride inside `data`: the procurement API client unwraps one level of { data, ... } wrappers, so a
+    // sibling `warnings` key would never reach the screen.
+    return okResponse({
+      data: { ...(await enrichProcurementUserDisplays(updatedPo ?? po)), reinstate_warnings: warnings },
+    }, ctx.request_id, req);
+  } catch (err) {
+    console.error("PO_REINSTATE_HANDLER_ERROR", err);
+    const code = (err as Error).message || "PROCUREMENT_PO_REINSTATE_FAILED";
+    return procurementErrorResponse(req, ctx, code, reinstateErrorStatus(code), "Purchase order reinstate failed");
   }
 }
 
@@ -4292,6 +4456,12 @@ export async function approvePOOrderGroupHandler(
     const nowIso = new Date().toISOString();
     for (const po of pendingPos) {
       const poId = toTrimmedString(po.id);
+      // A reinstated (previously cancelled) PO gets its own CSNs back instead of new ones.
+      let restoredCsnCount = 0;
+      if (po.reinstate_pending === true) {
+        assertNotReinstateRequester(ctx, po);
+        restoredCsnCount = await restoreReinstatedPoCsns(poId, ctx.auth_user_id);
+      }
       const { data: updatedPo, error } = await serviceRoleClient
         .schema("erp_procurement")
         .from("purchase_order")
@@ -4329,7 +4499,8 @@ export async function approvePOOrderGroupHandler(
         if (poQtyIncreaseRows.length > 0 && body.create_csn_for_qty_increase === true) {
           await createCsnsForQtyIncreaseAmendments(updatedPo as PurchaseOrderRow, await getPOLines(poId), poQtyIncreaseRows, ctx.auth_user_id);
         }
-      } else {
+      } else if (restoredCsnCount === 0) {
+        // Never both: a reinstated PO whose cancelled CSNs were restored above already has them.
         await createCsnsForPo(updatedPo as PurchaseOrderRow, await getPOLines(poId), ctx.auth_user_id);
       }
     }
@@ -4405,6 +4576,15 @@ export async function rejectPOOrderGroupHandler(
       ctx.auth_user_id,
       remarks,
     );
+
+    // A rejected reinstate returns that PO to CANCELLED (never DRAFT); the other pending POs reject as before.
+    // They are treated like the lot-rejected ones below: the group status is re-derived from its members.
+    for (const po of pendingPos) {
+      const poId = toTrimmedString(po.id);
+      if (lotRejectedPoIds.has(poId) || po.reinstate_pending !== true) continue;
+      await rejectReinstatedPo(poId, ctx.auth_user_id, remarks);
+      lotRejectedPoIds.add(poId);
+    }
 
     for (const po of pendingPos) {
       const poId = toTrimmedString(po.id);

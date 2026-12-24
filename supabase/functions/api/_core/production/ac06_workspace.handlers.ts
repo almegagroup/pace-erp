@@ -105,17 +105,21 @@ type Ac06Permissions = {
   can_rate: boolean;
   can_verify: boolean;
   can_close: boolean;
+  can_reopen: boolean;
+  can_reopen_edit: boolean;
 };
 
 async function getAc06Permissions(ctx: ProdHandlerContext, companyId: string): Promise<Ac06Permissions> {
-  const [can_view, can_setup, can_rate, can_verify, can_close] = await Promise.all([
+  const [can_view, can_setup, can_rate, can_verify, can_close, can_reopen, can_reopen_edit] = await Promise.all([
     canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_GROUP", "VIEW"),
     canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_SETUP", "WRITE"),
     canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_RATE", "WRITE"),
     canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_VERIFY", "WRITE"),
     canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_CLOSE", "WRITE"),
+    canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_REOPEN", "WRITE"),
+    canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_REOPEN", "EDIT"),
   ]);
-  return { can_view, can_setup, can_rate, can_verify, can_close };
+  return { can_view, can_setup, can_rate, can_verify, can_close, can_reopen, can_reopen_edit };
 }
 
 async function requireAc06Action(
@@ -127,6 +131,21 @@ async function requireAc06Action(
 ): Promise<Response | null> {
   const allowed = await canMaintainCompanyResource(ctx, companyId, resourceCode, actionCode);
   return allowed ? null : ac06Error(req, ctx, "AC06_COMPANY_ACTION_FORBIDDEN", 403, "You do not have this AC06 action for the selected company.");
+}
+
+// §147: while a month is reopened, only reopen-editors (Auditor/Director/ACL-MASTER via
+// ACC_SLOC_COSTING_REOPEN:EDIT) may change it -- a plain Accounts rate-writer is blocked.
+async function reopenedMonthGuard(req: Request, ctx: ProdHandlerContext, companyId: string, month: Row): Promise<Response | null> {
+  if (!month.is_reopened) return null;
+  const allowed = await canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_REOPEN", "EDIT");
+  return allowed ? null : ac06Error(req, ctx, "AC06_REOPENED_MONTH_RESTRICTED", 403, "Only an Auditor or Director can change a reopened month.");
+}
+
+async function logAc06Event(month: Row, companyId: string, eventType: string, actorId: string | null | undefined, detail: Row): Promise<void> {
+  const { error } = await serviceRoleClient.schema("erp_production").from("ac06_month_event").insert({
+    month_id: month.id, company_id: companyId, event_type: eventType, actor_id: actorId ?? null, detail,
+  });
+  if (error) console.error("AC06_EVENT_LOG_FAILED", eventType, error.message);
 }
 
 async function validateAc06Locations(companyId: string, locationIds: string[]): Promise<boolean> {
@@ -415,8 +434,15 @@ export async function saveAc06RatesHandler(req: Request, ctx: ProdHandlerContext
     const body = await parseBody(req); const companyId = await companyScope(ctx, toTrimmedString(body.company_id));
     const rateMonth = monthStart(body.rate_month); const updates = Array.isArray(body.updates) ? body.updates as Row[] : [];
     if (!companyId || !rateMonth || !updates.length) return ac06Error(req, ctx, "AC06_RATE_SAVE_INVALID", 400, "company_id, rate_month, and updates are required.");
-    const accessError = await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_RATE", "WRITE"); if (accessError) return accessError;
+    // Normal months: ACC_SLOC_COSTING_RATE:WRITE. A reopened month is edited under the reopen
+    // authority (ACC_SLOC_COSTING_REOPEN:EDIT, Director has no RATE grant) -- enforced just below.
+    const [mayRate, mayReopenEdit] = await Promise.all([
+      canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_RATE", "WRITE"),
+      canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_REOPEN", "EDIT"),
+    ]);
+    if (!mayRate && !mayReopenEdit) return ac06Error(req, ctx, "AC06_COMPANY_ACTION_FORBIDDEN", 403, "You do not have this AC06 action for the selected company.");
     const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed.");
+    if (month.is_reopened ? !mayReopenEdit : !mayRate) return ac06Error(req, ctx, month.is_reopened ? "AC06_REOPENED_MONTH_RESTRICTED" : "AC06_COMPANY_ACTION_FORBIDDEN", 403, month.is_reopened ? "Only an Auditor or Director can change a reopened month." : "You do not have this AC06 action for the selected company."); const reopenGuard = await reopenedMonthGuard(req, ctx, companyId, month); if (reopenGuard) return reopenGuard;
     const lineIds = ids(updates.map((row) => row.line_id)); const { data: lines, error } = await serviceRoleClient.schema("erp_production").from("ac06_month_line").select("*").eq("month_id", month.id).in("id", lineIds);
     if (error || (lines ?? []).length !== lineIds.length) return ac06Error(req, ctx, "AC06_RATE_LINE_INVALID", 409, "One or more rate rows are invalid for this month.");
     if ((lines ?? []).some((line: Row) => line.excluded_from_rate_input)) return ac06Error(req, ctx, "AC06_RATE_EXCLUDED", 409, "Excluded items must be included before their rate can be changed.");
@@ -427,8 +453,10 @@ export async function saveAc06RatesHandler(req: Request, ctx: ProdHandlerContext
     // rate and then immediately used the bulk Verify action themselves. A
     // plain Accounts actor (no verify authority) still lands PENDING,
     // unchanged, and needs a later Auditor Verify pass.
-    const canVerifyOwnSave = await canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_VERIFY", "WRITE");
+    // Reopen-editors save with no approval step (business owner 2026-12-04): their save lands VERIFIED.
+    const canVerifyOwnSave = (month.is_reopened && mayReopenEdit) || await canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_VERIFY", "WRITE");
     const byId = new Map((lines as Row[]).map((line) => [toTrimmedString(line.id), line])); const db = serviceRoleClient.schema("erp_production"); const now = new Date().toISOString();
+    let datedSplits = 0; let datedFrom = ""; const handledPrimaryKeys = new Set<string>();
     for (const update of updates) {
       const line = byId.get(toTrimmedString(update.line_id)); const rate = rateValue(update.rate);
       if (!line) return ac06Error(req, ctx, "AC06_RATE_LINE_INVALID", 409, "One or more rate rows are invalid for this month.");
@@ -463,6 +491,51 @@ export async function saveAc06RatesHandler(req: Request, ctx: ProdHandlerContext
       // month; a duplicate date for the same material is caught by the DB's
       // own unique constraint below).
       const isSplitRow = Boolean(line.parent_line_id);
+      // §147.1: reopened-month edit of a PRIMARY row with an Effective From date
+      // after month start never rewrites the primary (that would re-price the
+      // whole month) -- it writes a dated split row for the row, or for every
+      // member of its Costing Group. Later pre-existing splits are untouched.
+      const requestedFrom = toTrimmedString(update.effective_date);
+      if (month.is_reopened && !isSplitRow && requestedFrom && requestedFrom !== rateMonth) {
+        if (!isValidDateString(requestedFrom) || requestedFrom < rateMonth || requestedFrom > monthEndOf(rateMonth)) {
+          const material = await materialMap([toTrimmedString(line.material_id)]);
+          const materialLabel = material.get(toTrimmedString(line.material_id))?.material_name ?? toTrimmedString(line.material_id);
+          return ac06Error(req, ctx, "AC06_SPLIT_DATE_INVALID", 400, `Effective date for ${materialLabel} must fall within ${rateMonth}.`);
+        }
+        const dGroupId = toTrimmedString(line.costing_group_id);
+        let primaries: Row[] = [line];
+        if (dGroupId) {
+          const { data: members, error: membersError } = await db.from("ac06_month_line").select("*")
+            .eq("month_id", month.id).eq("costing_group_id", dGroupId).is("parent_line_id", null).eq("excluded_from_rate_input", false);
+          if (membersError) throw new Error("AC06_RATE_SAVE_FAILED");
+          primaries = (members ?? []) as Row[];
+        }
+        const fields = { rate, wastage_other_pct: wastage, verification_status: "VERIFIED", verified_at: now, verified_by: ctx.auth_user_id, rate_changed_at: now, rate_changed_by: ctx.auth_user_id, last_updated_at: now, last_updated_by: ctx.auth_user_id };
+        for (const primary of primaries) {
+          if (handledPrimaryKeys.has(`${primary.id}:${requestedFrom}`)) continue;
+          handledPrimaryKeys.add(`${primary.id}:${requestedFrom}`);
+          // INDEPENDENT per member; sequential only to keep error handling simple (group sizes are small).
+          const { data: existing, error: existingError } = await db.from("ac06_month_line").select("id")
+            .eq("month_id", month.id).eq("source_sloc_group_id", primary.source_sloc_group_id).eq("material_id", primary.material_id).eq("effective_date", requestedFrom).maybeSingle();
+          if (existingError) throw new Error("AC06_RATE_SAVE_FAILED");
+          const { error: writeError } = existing?.id
+            ? await db.from("ac06_month_line").update(fields).eq("id", existing.id)
+            : await db.from("ac06_month_line").insert({
+              month_id: month.id, company_id: companyId, source_sloc_group_id: primary.source_sloc_group_id,
+              material_id: primary.material_id, costing_group_id: primary.costing_group_id,
+              costing_group_name_snapshot: primary.costing_group_name_snapshot,
+              parent_line_id: primary.id, effective_date: requestedFrom, display_order: primary.display_order,
+              created_by: ctx.auth_user_id, ...fields,
+            });
+          if (writeError) throw new Error("AC06_RATE_SAVE_FAILED");
+          datedSplits += 1;
+          datedFrom = requestedFrom;
+          try {
+            await cascadeAc05RowsFromAc06Split(companyId, toTrimmedString(primary.material_id), toTrimmedString(primary.source_sloc_group_id), requestedFrom, ctx.auth_user_id);
+          } catch (cascadeError) { console.error("AC05_CASCADE_AFTER_AC06_SPLIT_FAILED", cascadeError); }
+        }
+        continue;
+      }
       let effectiveDate = toTrimmedString(line.effective_date);
       if (isSplitRow && update.effective_date !== undefined) {
         const requested = toTrimmedString(update.effective_date);
@@ -489,7 +562,8 @@ export async function saveAc06RatesHandler(req: Request, ctx: ProdHandlerContext
         throw new Error("AC06_RATE_SAVE_FAILED");
       }
     }
-    return okResponse({ data: { saved: lineIds.length } }, ctx.request_id, req);
+    if (month.is_reopened) await logAc06Event(month, companyId, "RATES_SAVED", ctx.auth_user_id, { lines: lineIds.length, ...(datedSplits ? { effective_from: datedFrom, dated_rows: datedSplits } : {}) });
+    return okResponse({ data: { saved: lineIds.length, effective_from: datedFrom || null, dated_rows: datedSplits } }, ctx.request_id, req);
   } catch (error) { return ac06ErrorFromCaught(req, ctx, error, "AC06_RATE_SAVE_FAILED", "Unable to save monthly costing rates."); }
 }
 
@@ -503,7 +577,7 @@ export async function insertAc06RateSplitHandler(req: Request, ctx: ProdHandlerC
     const rateMonth = monthStart(body.rate_month); const lineId = toTrimmedString(body.line_id);
     if (!companyId || !rateMonth || !lineId) return ac06Error(req, ctx, "AC06_SPLIT_INVALID", 400, "company_id, rate_month, and line_id are required.");
     const accessError = await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_RATE", "WRITE"); if (accessError) return accessError;
-    const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed.");
+    const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed."); const reopenGuard = await reopenedMonthGuard(req, ctx, companyId, month); if (reopenGuard) return reopenGuard;
     const db = serviceRoleClient.schema("erp_production");
     const { data: source, error: sourceError } = await db.from("ac06_month_line").select("*").eq("id", lineId).eq("month_id", month.id).maybeSingle();
     if (sourceError || !source) return ac06Error(req, ctx, "AC06_SPLIT_LINE_INVALID", 404, "Rate row not found for this month.");
@@ -557,7 +631,7 @@ export async function deleteAc06RateSplitHandler(req: Request, ctx: ProdHandlerC
     const rateMonth = monthStart(body.rate_month); const lineId = toTrimmedString(body.line_id);
     if (!companyId || !rateMonth || !lineId) return ac06Error(req, ctx, "AC06_SPLIT_DELETE_INVALID", 400, "company_id, rate_month, and line_id are required.");
     const accessError = await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_RATE", "WRITE"); if (accessError) return accessError;
-    const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed.");
+    const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed."); const reopenGuard = await reopenedMonthGuard(req, ctx, companyId, month); if (reopenGuard) return reopenGuard;
     const db = serviceRoleClient.schema("erp_production");
     const { data: deleted, error } = await db.from("ac06_month_line").delete()
       .eq("id", lineId).eq("month_id", month.id).not("parent_line_id", "is", null).select("id").maybeSingle();
@@ -635,6 +709,7 @@ export async function setAc06FgTypeScopeHandler(req: Request, ctx: ProdHandlerCo
     const accessError = await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_SETUP", "WRITE");
     if (accessError) return accessError;
     const month = await getMonth(ctx, companyId, rateMonth);
+    const reopenGuard = await reopenedMonthGuard(req, ctx, companyId, month); if (reopenGuard) return reopenGuard;
     const db = serviceRoleClient.schema("erp_production");
     const { data: group } = await db.from("ac06_sloc_group").select("id, group_name").eq("id", slocGroupId).eq("company_id", companyId).eq("active", true).maybeSingle();
     if (!group) return ac06Error(req, ctx, "AC06_FG_TYPE_SCOPE_INVALID", 409, "SLOC Group is not active in the selected company.");
@@ -681,7 +756,7 @@ export async function verifyAc06RatesHandler(req: Request, ctx: ProdHandlerConte
     const body = await parseBody(req); const companyId = await companyScope(ctx, toTrimmedString(body.company_id)); const rateMonth = monthStart(body.rate_month); const lineIds = ids(body.line_ids);
     if (!companyId || !rateMonth || !lineIds.length) return ac06Error(req, ctx, "AC06_VERIFY_INVALID", 400, "company_id, rate_month, and selected line_ids are required.");
     const accessError = await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_VERIFY", "WRITE"); if (accessError) return accessError;
-    const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be verified.");
+    const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be verified."); const reopenGuard = await reopenedMonthGuard(req, ctx, companyId, month); if (reopenGuard) return reopenGuard;
     const { data: selectedLines, error: selectionError } = await serviceRoleClient.schema("erp_production").from("ac06_month_line").select("id, excluded_from_rate_input").eq("month_id", month.id).in("id", lineIds);
     if (selectionError || (selectedLines ?? []).length !== lineIds.length || (selectedLines ?? []).some((line: Row) => line.excluded_from_rate_input)) return ac06Error(req, ctx, "AC06_VERIFY_SELECTION_INVALID", 409, "Select only included pending standalone items or the first item of a pending Costing Group.");
     const { data: verified, error } = await serviceRoleClient.schema("erp_production").rpc("verify_ac06_rate_scopes", {
@@ -723,7 +798,7 @@ export async function assignAc06CostingGroupHandler(req: Request, ctx: ProdHandl
     const body = await parseBody(req); const companyId = await companyScope(ctx, toTrimmedString(body.company_id)); const rateMonth = monthStart(body.rate_month); const groupId = toTrimmedString(body.costing_group_id); const materialIds = ids(body.material_ids);
     if (!companyId || !rateMonth || !groupId || !materialIds.length) return ac06Error(req, ctx, "AC06_ASSIGN_INVALID", 400, "company_id, rate_month, costing_group_id, and material_ids are required.");
     const accessError = await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_SETUP", "WRITE"); if (accessError) return accessError;
-    const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed.");
+    const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed."); const reopenGuard = await reopenedMonthGuard(req, ctx, companyId, month); if (reopenGuard) return reopenGuard;
     const db = serviceRoleClient.schema("erp_production"); const { data: group } = await db.from("ac06_costing_group").select("*").eq("id", groupId).eq("company_id", companyId).eq("active", true).maybeSingle();
     if (!group) return ac06Error(req, ctx, "AC06_ASSIGN_SCOPE_INVALID", 409, "Costing Group is not active in the selected company.");
     await ensureScopeRows(ctx, month, { id: group.sloc_group_id, company_id: companyId, group_name: "" });
@@ -765,7 +840,7 @@ export async function setAc06MaterialInclusionHandler(req: Request, ctx: ProdHan
     const accessError = await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_SETUP", "WRITE");
     if (accessError) return accessError;
     const month = await getMonth(ctx, companyId, rateMonth);
-    if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed.");
+    if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed."); const reopenGuard = await reopenedMonthGuard(req, ctx, companyId, month); if (reopenGuard) return reopenGuard;
     const db = serviceRoleClient.schema("erp_production");
     const { data: lines, error: lineError } = await db.from("ac06_month_line")
       .select("id, source_sloc_group_id, material_id")
@@ -968,7 +1043,7 @@ export async function unassignAc06CostingGroupHandler(req: Request, ctx: ProdHan
     const rateMonth = monthStart(body.rate_month); const lineIds = ids(body.line_ids);
     if (!companyId || !rateMonth || !lineIds.length) return ac06Error(req, ctx, "AC06_UNASSIGN_INVALID", 400, "company_id, rate_month, and line_ids are required.");
     const accessError = await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_SETUP", "WRITE"); if (accessError) return accessError;
-    const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed.");
+    const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Closed month cannot be changed."); const reopenGuard = await reopenedMonthGuard(req, ctx, companyId, month); if (reopenGuard) return reopenGuard;
     const db = serviceRoleClient.schema("erp_production"); const { data: rows, error } = await db.from("ac06_month_line").select("id, source_sloc_group_id, material_id").eq("month_id", month.id).is("parent_line_id", null).in("id", lineIds);
     if (error || (rows ?? []).length !== lineIds.length) return ac06Error(req, ctx, "AC06_UNASSIGN_INVALID", 409, "Selected row is outside this monthly scope.");
     const now = new Date().toISOString(); const { error: updateError } = await db.from("ac06_month_line").update({ costing_group_id: null, costing_group_name_snapshot: null, verification_status: "PENDING", rate_changed_at: now, rate_changed_by: ctx.auth_user_id, last_updated_at: now, last_updated_by: ctx.auth_user_id }).eq("month_id", month.id).in("id", lineIds);
@@ -982,12 +1057,41 @@ export async function closeAc06MonthHandler(req: Request, ctx: ProdHandlerContex
   try {
     const body = await parseBody(req); const companyId = await companyScope(ctx, toTrimmedString(body.company_id)); const rateMonth = monthStart(body.rate_month);
     if (!companyId || !rateMonth) return ac06Error(req, ctx, "AC06_CLOSE_INVALID", 400, "company_id and rate_month are required.");
-    const accessError = await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_CLOSE", "WRITE"); if (accessError) return accessError;
+    // Cheap pre-check (no month row is created for someone with neither authority); the exact grant is enforced below.
+    const [mayClose, mayReopenEdit] = await Promise.all([
+      canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_CLOSE", "WRITE"),
+      canMaintainCompanyResource(ctx, companyId, "ACC_SLOC_COSTING_REOPEN", "EDIT"),
+    ]);
+    if (!mayClose && !mayReopenEdit) return ac06Error(req, ctx, "AC06_COMPANY_ACTION_FORBIDDEN", 403, "You do not have this AC06 action for the selected company.");
     const month = await getMonth(ctx, companyId, rateMonth); if (month.status === "CLOSED") return ac06Error(req, ctx, "AC06_MONTH_CLOSED", 409, "Month is already closed.");
+    // A reopened month is re-closed under the reopen authority (Director has no CLOSE grant); otherwise the normal close grant.
+    const accessError = month.is_reopened
+      ? await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_REOPEN", "EDIT")
+      : await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_CLOSE", "WRITE");
+    if (accessError) return accessError;
     const { data: archiveId, error } = await serviceRoleClient.schema("erp_production").rpc("close_ac06_month", { p_month_id: month.id, p_closed_by: ctx.auth_user_id });
     if (error || !archiveId) throw new Error("AC06_CLOSE_FAILED");
     return okResponse({ data: { archive_id: archiveId, status: "CLOSED" } }, ctx.request_id, req);
   } catch (error) { return ac06ErrorFromCaught(req, ctx, error, "AC06_CLOSE_FAILED", "Unable to close monthly costing rates."); }
+}
+
+export async function reopenAc06MonthHandler(req: Request, ctx: ProdHandlerContext): Promise<Response> {
+  try {
+    const body = await parseBody(req); const companyId = await companyScope(ctx, toTrimmedString(body.company_id)); const rateMonth = monthStart(body.rate_month);
+    const reason = toTrimmedString(body.reason);
+    if (!companyId || !rateMonth) return ac06Error(req, ctx, "AC06_REOPEN_INVALID", 400, "company_id and rate_month are required.");
+    if (!reason) return ac06Error(req, ctx, "AC06_REOPEN_REASON_REQUIRED", 400, "Reason is required.");
+    const accessError = await requireAc06Action(req, ctx, companyId, "ACC_SLOC_COSTING_REOPEN", "WRITE"); if (accessError) return accessError;
+    const month = await getMonth(ctx, companyId, rateMonth);
+    const { data: eventId, error } = await serviceRoleClient.schema("erp_production").rpc("reopen_ac06_month", { p_month_id: month.id, p_actor: ctx.auth_user_id, p_reason: reason });
+    if (error) {
+      const text = `${error.message ?? ""}`;
+      if (text.includes("AC06_REOPEN_WINDOW_EXPIRED")) return ac06Error(req, ctx, "AC06_REOPEN_WINDOW_EXPIRED", 409, "Only the current or previous month can be reopened.");
+      if (text.includes("AC06_MONTH_NOT_CLOSED")) return ac06Error(req, ctx, "AC06_MONTH_NOT_CLOSED", 409, "Month is not closed.");
+      throw new Error("AC06_REOPEN_FAILED");
+    }
+    return okResponse({ data: { event_id: eventId, status: "OPEN", is_reopened: true } }, ctx.request_id, req);
+  } catch (error) { return ac06ErrorFromCaught(req, ctx, error, "AC06_REOPEN_FAILED", "Unable to reopen the month."); }
 }
 
 export async function getAc06HistoryHandler(req: Request, ctx: ProdHandlerContext): Promise<Response> {

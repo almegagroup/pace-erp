@@ -195,6 +195,8 @@ async function fetchGrnLine(grnLineId: string): Promise<JsonRecord> {
 
 // The PO's own vendor_type wins over Vendor Master's: a High Sea Sale PO is IMPORT (GST is paid
 // on the Bill of Entry, not on the seller's invoice) even when its vendor is DOMESTIC in the master.
+// "Import - cleared by vendor" is the exception: the vendor clears customs and bills GST, so its
+// invoice is taxed like a domestic one.
 async function getCompanyAndVendorGstContext(companyId: string, vendorId: string, poId: string | null = null): Promise<{
   companyGstNumber: string | null;
   companyStateName: string | null;
@@ -218,7 +220,7 @@ async function getCompanyAndVendorGstContext(companyId: string, vendorId: string
       ? serviceRoleClient
         .schema("erp_procurement")
         .from("purchase_order")
-        .select("vendor_type")
+        .select("vendor_type, import_trade_type")
         .eq("id", poId)
         .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -232,7 +234,9 @@ async function getCompanyAndVendorGstContext(companyId: string, vendorId: string
     companyGstNumber: toTrimmedString(companyResp.data?.gst_number) || null,
     companyStateName: toTrimmedString(companyResp.data?.state_name) || null,
     vendorGstNumber: toTrimmedString(vendorResp.data?.gst_number) || null,
-    vendorType: toUpperTrimmedString(poResp.data?.vendor_type) || toUpperTrimmedString(vendorResp.data?.vendor_type) || null,
+    vendorType: toUpperTrimmedString(poResp.data?.import_trade_type) === "VENDOR_CLEARED"
+      ? "DOMESTIC"
+      : toUpperTrimmedString(poResp.data?.vendor_type) || toUpperTrimmedString(vendorResp.data?.vendor_type) || null,
   };
 }
 

@@ -160,6 +160,26 @@ function salesErrorResponse(
   return errorResponse(code, message, ctx.request_id, "NONE", status, {}, req);
 }
 
+// One External SO Number = one non-cancelled SO per company. The DB trigger
+// (20261223120000) is the real guard; these give the user the other SO's number.
+function duplicateExternalSoResponse(req: Request, ctx: ProcurementHandlerContext, soNumber: string): Response {
+  return salesErrorResponse(req, ctx, "SO_EXTERNAL_NUMBER_DUPLICATE", 409,
+    `External SO Number is already used in SO ${soNumber}. Use that SO, or cancel it first.`);
+}
+
+function duplicateExternalSoFromDbError(error: { message?: string } | null | undefined): string | null {
+  return /SO_EXTERNAL_NUMBER_DUPLICATE:(\S+)/.exec(error?.message ?? "")?.[1] ?? null;
+}
+
+// Pre-check for paths that would otherwise burn an SO number or write lines first.
+async function findDuplicateExternalSo(companyId: string, externalNumber: string, excludeSoId: string | null = null): Promise<string | null> {
+  const { data, error } = await serviceRoleClient
+    .schema("erp_procurement")
+    .rpc("find_duplicate_external_so", { p_company_id: companyId, p_external_number: externalNumber, p_exclude_so_id: excludeSoId });
+  if (error) throw new Error("SO_EXTERNAL_NUMBER_CHECK_FAILED");
+  return toTrimmedString(data) || null;
+}
+
 function assertProcurementReadRole(_ctx: ProcurementHandlerContext): void {
   // Protected by upstream pipeline/ACL layer.
 }
@@ -813,6 +833,9 @@ export async function createSOHandler(
       });
     }
 
+    const duplicateSo = await findDuplicateExternalSo(companyId, customerPoNumber);
+    if (duplicateSo) return duplicateExternalSoResponse(req, ctx, duplicateSo);
+
     const soNumber = await generateProcurementDocNumber("SO");
     const { data: so, error: soError } = await serviceRoleClient
       .schema("erp_procurement")
@@ -843,6 +866,8 @@ export async function createSOHandler(
         request_id: ctx.request_id,
         error: soError,
       });
+      const racedSo = duplicateExternalSoFromDbError(soError);
+      if (racedSo) return duplicateExternalSoResponse(req, ctx, racedSo);
       return salesErrorResponse(req, ctx, "SO_CREATE_FAILED", 500, "Unable to create sales order.");
     }
 
@@ -1216,6 +1241,8 @@ export async function updateSOHandler(
       .eq("id", soId);
 
     if (error) {
+      const duplicateSo = duplicateExternalSoFromDbError(error);
+      if (duplicateSo) return duplicateExternalSoResponse(req, ctx, duplicateSo);
       return salesErrorResponse(req, ctx, "SO_UPDATE_FAILED", 500, "Unable to update sales order.");
     }
 
@@ -3134,6 +3161,8 @@ export async function createSalesOrderUnifiedHandler(
       linePayload.push(prepared.payload);
       if (prepared.hsnWriteBack) hsnWriteBacks.push(prepared.hsnWriteBack);
     }
+    const duplicateSo = await findDuplicateExternalSo(companyId, customerPoNumber);
+    if (duplicateSo) return duplicateExternalSoResponse(req, ctx, duplicateSo);
     await persistMissingMaterialHsns(hsnWriteBacks);
 
     const soNumber = await generateProcurementDocNumber("SO");
@@ -3188,6 +3217,8 @@ export async function createSalesOrderUnifiedHandler(
         request_id: ctx.request_id,
         error: soError,
       });
+      const racedSo = duplicateExternalSoFromDbError(soError);
+      if (racedSo) return duplicateExternalSoResponse(req, ctx, racedSo);
       return salesErrorResponse(req, ctx, "SO_CREATE_FAILED", 500, "Unable to create sales order.");
     }
 
@@ -3468,19 +3499,20 @@ export async function reviewExcelUploadBatchHandler(req: Request, ctx: Procureme
       previews.push(buildExcelUploadRowPreview(row, so, skipReason, resolvedMaterial, ac05Rate, companyStateName));
     }
 
-    // Duplicate detection: Vendor Code (from the row's own resolved SO) + SKU + Qty + Rate.
+    // Duplicate detection: SO + Vendor Code (from the row's own resolved SO) + SKU + Qty + Rate. The SO number is part
+    // of the key: the same SKU / qty / rate on two different SOs (e.g. two customer orders) is two real lines, not a repeat.
     const dupCounts = new Map<string, number>();
     for (const preview of previews) {
       if (preview.skip_reason) continue;
       const so = soByNumber.get(toTrimmedString(preview.so_number));
-      const key = [toTrimmedString(so?.vendor_code_id), toTrimmedString(preview.sku).toUpperCase(),
+      const key = [toTrimmedString(preview.so_number), toTrimmedString(so?.vendor_code_id), toTrimmedString(preview.sku).toUpperCase(),
         preview.pack_qty, preview.rate].join("|");
       dupCounts.set(key, (dupCounts.get(key) ?? 0) + 1);
     }
     for (const preview of previews) {
       if (preview.skip_reason) continue;
       const so = soByNumber.get(toTrimmedString(preview.so_number));
-      const key = [toTrimmedString(so?.vendor_code_id), toTrimmedString(preview.sku).toUpperCase(),
+      const key = [toTrimmedString(preview.so_number), toTrimmedString(so?.vendor_code_id), toTrimmedString(preview.sku).toUpperCase(),
         preview.pack_qty, preview.rate].join("|");
       preview.is_duplicate = (dupCounts.get(key) ?? 0) > 1;
     }
@@ -3746,6 +3778,14 @@ export async function updateSalesOrderUnifiedHandler(req: Request, ctx: Procurem
     }
     const hasAnyActiveMapping = allocations.length > 0;
 
+    // Only a CHANGED number is checked (SOs already sharing one stay editable).
+    // Checked here because lines are written before the header below.
+    const externalKey = (value: unknown) => toTrimmedString(value).toUpperCase().replace(/^0+/, "");
+    if (body.customer_po_number !== undefined && externalKey(body.customer_po_number) !== externalKey(so.customer_po_number)) {
+      const duplicateSo = await findDuplicateExternalSo(soCompanyId, toTrimmedString(body.customer_po_number), soId);
+      if (duplicateSo) return duplicateExternalSoResponse(req, ctx, duplicateSo);
+    }
+
     const headerUpdate: JsonRecord = { last_updated_at: new Date().toISOString(), last_updated_by: ctx.auth_user_id };
 
     // Customer/Bill-To/Ship-To identity — header-level, so it locks
@@ -4006,7 +4046,11 @@ export async function updateSalesOrderUnifiedHandler(req: Request, ctx: Procurem
 
     const { error: headerError } = await serviceRoleClient
       .schema("erp_procurement").from("sales_order").update(headerUpdate).eq("id", soId);
-    if (headerError) return salesErrorResponse(req, ctx, "SO_EDIT_HEADER_UPDATE_FAILED", 500, "Unable to update SO header.");
+    if (headerError) {
+      const duplicateSo = duplicateExternalSoFromDbError(headerError);
+      if (duplicateSo) return duplicateExternalSoResponse(req, ctx, duplicateSo);
+      return salesErrorResponse(req, ctx, "SO_EDIT_HEADER_UPDATE_FAILED", 500, "Unable to update SO header.");
+    }
 
     return okResponse(await hydrateSo(soId, ctx), ctx.request_id, req);
   } catch (error) {

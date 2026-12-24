@@ -216,20 +216,20 @@ async function loadMaterials(ids: string[]): Promise<Map<string, JsonRecord>> {
   return new Map(rows.map((row) => [textValue(row.id), row]));
 }
 
-type ProdshadeGroup = {
+export type ProdshadeGroup = {
   mother_group_id: string | null;
   mother_group_name: string | null;
   child_group_id: string | null;
   child_group_name: string | null;
 };
-type GroupLayout = {
+export type GroupLayout = {
   mothers: JsonRecord[];
   children: JsonRecord[];
   byProdshade: Map<string, ProdshadeGroup>;
 };
 const NO_GROUP: ProdshadeGroup = { mother_group_id: null, mother_group_name: null, child_group_id: null, child_group_name: null };
 
-async function loadGroupLayout(companyId: string): Promise<GroupLayout> {
+export async function loadGroupLayout(companyId: string): Promise<GroupLayout> {
   const [mothersRes, childrenRes, membersRes] = await Promise.all([
     serviceRoleClient.schema("erp_planning").from("prodshade_mother_group")
       .select("id, group_name").eq("company_id", companyId).eq("is_active", true),

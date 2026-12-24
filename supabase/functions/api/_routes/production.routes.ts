@@ -91,6 +91,7 @@ import {
   getAc06ReportHandler,
   getAc06WorkspaceHandler,
   insertAc06RateSplitHandler,
+  reopenAc06MonthHandler,
   listAc06ApprovedMonthsHandler,
   saveAc06RatesHandler,
   setAc06FgTypeScopeHandler,
@@ -374,6 +375,12 @@ export async function dispatchProductionRoutes(
     case "POST:/api/production/ac06/verify":
       return await verifyAc06RatesHandler(req, ctx);
     case "POST:/api/production/ac06/close":
+      return await closeAc06MonthHandler(req, ctx);
+    case "POST:/api/production/ac06/reopen":
+      return await reopenAc06MonthHandler(req, ctx);
+    case "POST:/api/production/ac06/reopen/rates":
+      return await saveAc06RatesHandler(req, ctx);
+    case "POST:/api/production/ac06/reopen/close":
       return await closeAc06MonthHandler(req, ctx);
     case "GET:/api/production/ac06/report":
       return await getAc06ReportHandler(req, ctx);

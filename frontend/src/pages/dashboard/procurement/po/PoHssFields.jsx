@@ -1,25 +1,29 @@
 import ErpComboboxField from "../../../../components/forms/ErpComboboxField.jsx";
+import { HSS_TRADE_TYPE, VENDOR_CLEARED_TRADE_TYPE } from "./poHss.js";
+
+const DOMESTIC_VENDOR_OPTIONS = [
+  { value: HSS_TRADE_TYPE, label: "High Sea Sale (HSS)?", hint: "Import CSN, you clear customs, import lead time." },
+  { value: VENDOR_CLEARED_TRADE_TYPE, label: "Import – cleared by vendor?", hint: "Import CSN and lead time; vendor clears customs and bills GST." },
+];
 
 // High Sea Sale fields for PO Create and Legacy PO Create -- state helpers live in poHss.js.
 export default function PoHssFields({ form, vendorSelected, vendorIsImport, isHss, motherOptions, onToggleHss, onChange }) {
   return (
     <>
-      {vendorSelected && !vendorIsImport ? (
-        <label className="flex items-start gap-2 text-xs font-semibold text-slate-700">
+      {vendorSelected && !vendorIsImport ? DOMESTIC_VENDOR_OPTIONS.map((option) => (
+        <label key={option.value} className="flex items-start gap-2 text-xs font-semibold text-slate-700">
           <input
             type="checkbox"
-            checked={form.is_hss === true}
-            onChange={(event) => onToggleHss(event.target.checked)}
+            checked={form.is_hss === true && form.import_trade_type === option.value}
+            onChange={(event) => onToggleHss(event.target.checked, option.value)}
             className="mt-0.5"
           />
           <span>
-            High Sea Sale (HSS)?
-            <span className="block text-[10px] font-normal text-slate-400">
-              The PO goes to this vendor, but it is handled as an import: Import CSN, customs and import lead time.
-            </span>
+            {option.label}
+            <span className="block text-[10px] font-normal text-slate-400">{option.hint}</span>
           </span>
         </label>
-      ) : null}
+      )) : null}
       {isHss ? (
         <label className="flex items-start gap-2 text-xs font-semibold text-slate-700">
           <input

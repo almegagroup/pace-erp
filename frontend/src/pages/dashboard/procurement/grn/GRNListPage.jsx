@@ -77,6 +77,7 @@ const COLUMN_DEFINITIONS = [
     render: (row) => joined(row.transporter_code, row.transporter_name) || "—", copyValue: (row) => joined(row.transporter_code, row.transporter_name),
     filterValue: (row) => joined(row.transporter_code, row.transporter_name) || "—", value: (row) => joined(row.transporter_code, row.transporter_name),
   },
+  text("rst_number", "RST Number", "110px"),
   text("lr_number", "LR Number", "110px"),
   { ...text("lr_date", "LR Date", "100px"), filterType: "date" },
   {

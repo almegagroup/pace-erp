@@ -530,7 +530,7 @@ export async function listQADocumentsHandler(
       grnRows = await fetchInChunks<JsonRecord>(grnIdsForRows, (chunk) => serviceRoleClient
         .schema("erp_procurement")
         .from("goods_receipt")
-        .select("id, grn_number, grn_date, status, reversal_approved_at, reversal_reason, gate_entry_id, vendor_id, transporter_id, invoice_number, invoice_date, bulk_challan_number, bulk_challan_date, lr_number, lr_date, bulk_ewaybill_number, batch_lot_number")
+        .select("id, grn_number, grn_date, status, reversal_approved_at, reversal_reason, gate_entry_id, vendor_id, transporter_id, invoice_number, invoice_date, bulk_challan_number, bulk_challan_date, lr_number, lr_date, bulk_ewaybill_number, batch_lot_number, rst_number")
         .in("id", chunk));
     } catch (grnError) {
       logDbError("listQADocumentsHandler GRN resolve", grnError);
@@ -635,6 +635,7 @@ export async function listQADocumentsHandler(
         invoice_date: grn?.invoice_date ?? null,
         challan_number: grn?.bulk_challan_number ?? null,
         challan_date: grn?.bulk_challan_date ?? null,
+        rst_number: grn?.rst_number ?? null,
         lr_number: grn?.lr_number ?? null,
         lr_date: grn?.lr_date ?? null,
         ewaybill_number: grn?.bulk_ewaybill_number ?? null,

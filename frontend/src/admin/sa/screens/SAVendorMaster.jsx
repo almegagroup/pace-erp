@@ -466,7 +466,7 @@ function VendorPanel({ vendorType, initialVendor, onClose, onSaved }) {
           {/* High Sea Sale — Domestic only. The Indian entity is billed/paid here; the Mother
               Company is the overseas Import vendor whose Import Lead Time an HSS PO uses. */}
           {vendorType === "DOMESTIC" && (
-            <Section title="High Sea Sale (HSS)">
+            <Section title="High Sea Sale / Cleared by Vendor">
               <div className="grid grid-cols-2 gap-3">
                 <div className="col-span-2">
                   <div className={lbl}>Default Mother Company</div>
@@ -483,7 +483,7 @@ function VendorPanel({ vendorType, initialVendor, onClose, onSaved }) {
                     ))}
                   </select>
                   <p className="mt-1 text-[10px] text-slate-400">
-                    Filled in automatically on a PO only when that PO is marked High Sea Sale. Plain domestic POs ignore it.
+                    Filled in only on a High Sea Sale or cleared-by-vendor PO. Plain domestic POs ignore it.
                   </p>
                 </div>
               </div>

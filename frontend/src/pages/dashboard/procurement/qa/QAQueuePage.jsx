@@ -173,6 +173,7 @@ export default function QAQueuePage() {
     { key: "challan_date", label: "Challan Date", width: "100px" },
     { key: "truck_number", label: "Truck No.", width: "110px" },
     { key: "transporter_name", label: "Transporter", width: "150px" },
+    { key: "rst_number", label: "RST No.", width: "100px" },
     { key: "lr_number", label: "LR No.", width: "100px" },
     { key: "lr_date", label: "LR Date", width: "100px" },
     { key: "ewaybill_number", label: "E-way Bill", width: "120px" },

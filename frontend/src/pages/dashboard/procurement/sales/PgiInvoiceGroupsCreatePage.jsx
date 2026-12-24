@@ -286,8 +286,10 @@ function groupInputValidationMessage(group, input) {
   if (!input.tally_invoice_number.trim() || !input.tally_invoice_date) return "Tally Invoice Number and Date are required.";
   if (!isManualDocumentDateWithinWindow(input.tally_invoice_date)) return MANUAL_DOCUMENT_DATE_WINDOW_MESSAGE;
   const pastBackfillWindow = todayIsoInIndia() >= PHASE_3_START;
-  if (pastBackfillWindow && !isTodayIso(input.tally_invoice_date) && !groupHasUrgentYes(group) && !group.allows_backlog_tally_date) {
-    return "Tally Invoice Date must equal today's date, unless this dispatch was marked Urgent (Yes) or is within the Depot backlog window.";
+  const withinGrace = Boolean(group.tally_date_floor) && input.tally_invoice_date >= group.tally_date_floor && input.tally_invoice_date <= todayIsoInIndia();
+  // A DD DO only gets its invoice here (stock moves later on the Dispatch Date), so the backend has no same-day rule for it.
+  if (pastBackfillWindow && !group.is_dd_invoice_only && !isTodayIso(input.tally_invoice_date) && !withinGrace && !groupHasUrgentYes(group) && !group.allows_backlog_tally_date) {
+    return "Tally Invoice Date must equal today's date, unless this dispatch was marked Urgent (Yes), is within the Depot backlog window, or is Dependent Direct within the last 2 days.";
   }
   if (group.ibn_required && !input.inbound_number.trim()) return "Inbound Number (IBN) is required for this invoice group.";
 
@@ -706,9 +708,11 @@ export default function PgiInvoiceGroupsCreatePage() {
     : doPickerRows;
 
   const dc = doQuery.data ?? null;
+  const isDdDo = dc?.pgi_deferred === true;
   const groups = useMemo(
-    () => (Array.isArray(groupsQuery.data?.groups) ? groupsQuery.data.groups : []),
-    [groupsQuery.data?.groups]
+    () => (Array.isArray(groupsQuery.data?.groups) ? groupsQuery.data.groups : [])
+      .map((group) => ({ ...group, is_dd_invoice_only: isDdDo })),
+    [groupsQuery.data?.groups, isDdDo]
   );
   const isViewMode = groupsQuery.data?.view_only === true;
 

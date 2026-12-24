@@ -439,6 +439,15 @@ export const OPERATION_SCREENS = Object.freeze({
     keepAlive: false,
   },
 
+  // PO25 Material Requirement by Group (read-only report, everyone within their company scope).
+  PROC_MTS_MATERIAL_REQ_BY_GROUP: {
+    screen_code: "PROC_MTS_MATERIAL_REQ_BY_GROUP",
+    route: "/dashboard/procurement/material-requirement-by-group",
+    universe: "ACL",
+    type: SCREEN_TYPE.FULL,
+    keepAlive: false,
+  },
+
   // Historical Operations Import. Separate authority from PO21; tx code POTMP.
   PROC_HISTORICAL_OPERATIONS_IMPORT: {
     screen_code: "PROC_HISTORICAL_OPERATIONS_IMPORT",
@@ -723,6 +732,34 @@ export const OPERATION_SCREENS = Object.freeze({
   PROC_DISPATCH_REPORT: {
     screen_code: "PROC_DISPATCH_REPORT",
     route: "/dashboard/procurement/sales/dispatch-report",
+    universe: "ACL",
+    type: SCREEN_TYPE.FULL,
+    keepAlive: false,
+  },
+
+  // PO24 -- PO Status (Procurement menu): per vendor / PO / material line, with Knock-off and Cancel PO.
+  PROC_PO_STATUS_REPORT: {
+    screen_code: "PROC_PO_STATUS_REPORT",
+    route: "/dashboard/procurement/po-status",
+    universe: "ACL",
+    type: SCREEN_TYPE.FULL,
+    keepAlive: false,
+  },
+
+  // PO23 -- GRN Receiving Report (Receiving menu): per gate entry PO line and GRN, visible to everyone (company scoped).
+  PROC_GRN_RECEIVING_REPORT: {
+    screen_code: "PROC_GRN_RECEIVING_REPORT",
+    route: "/dashboard/procurement/grn-receiving-report",
+    universe: "ACL",
+    type: SCREEN_TYPE.FULL,
+    keepAlive: false,
+  },
+
+  // SO06 -- FG Movement Report (Opening / Production / PID / Dispatch / Closing / In QA / Blocked per FG SKU, by PO21 Mother and
+  // Child group), Sales menu, visible to everyone; every company is checked against the caller's own on the backend.
+  PROC_FG_MOVEMENT_REPORT: {
+    screen_code: "PROC_FG_MOVEMENT_REPORT",
+    route: "/dashboard/procurement/sales/fg-movement-report",
     universe: "ACL",
     type: SCREEN_TYPE.FULL,
     keepAlive: false,

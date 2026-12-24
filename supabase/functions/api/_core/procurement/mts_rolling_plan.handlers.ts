@@ -21,7 +21,10 @@ import { groupCoveredBy, isTransferFed } from "./mts_requirement.logic.ts";
 import { loadBulkMaterialIds } from "./mts_bulk_materials.ts";
 import { memberMattersForGaps } from "./mts_planning.logic.ts";
 import { fail, handleError, type ReqHandlerContext, requireRequirementViewAccess, todayInIndia } from "./mts_requirement.handlers.ts";
+import { addDaysToIso, daysBetweenIso } from "./mts_level_cover.logic.ts";
 import { buildWaterfallView } from "./mts_waterfall_view.ts";
+import { loadQaLots } from "./mts_qa_lots.handlers.ts";
+import { coverDaysFromQa } from "./mts_qa_lots.logic.ts";
 
 type JsonRecord = Record<string, unknown>;
 const text = (value: unknown) => String(value ?? "").trim();
@@ -39,26 +42,6 @@ const addDaysIso = (day: string | null, n: number | null) => (day && n !== null 
  */
 const ROLLING_EXTRA_MONTHS = PLANNING_EXTRA_MONTHS;
 
-/** Every user lot of every item of the company (current plan versions). */
-async function loadAllCurrentLots(companyId: string): Promise<OptimizerManualLot[]> {
-  const { data, error } = await serviceRoleClient.schema("erp_planning").from("mts_item_plan_scenario")
-    .select("overrides").eq("company_id", companyId).eq("is_current", true).limit(5000);
-  if (error) {
-    const code = String((error as { code?: string }).code ?? "");
-    if (code === "42P01" || code === "PGRST205" || code === "PGRST106") return [];
-    throw new Error("MTS_SCENARIO_LOAD_FAILED");
-  }
-  const lots: OptimizerManualLot[] = [];
-  for (const row of (data ?? []) as JsonRecord[]) {
-    const list = (row.overrides as { manual_lots?: JsonRecord[] } | null)?.manual_lots ?? [];
-    for (const l of list) {
-      const lot = { material_id: text(l.material_id), plant_eta: text(l.plant_eta).slice(0, 10), qty_base: Number(l.qty_base ?? 0), vendor_id: text(l.vendor_id) || null };
-      if (lot.material_id && /^\d{4}-\d{2}-\d{2}$/.test(lot.plant_eta) && lot.qty_base > 0) lots.push(lot);
-    }
-  }
-  return lots;
-}
-
 export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerContext): Promise<Response> {
   try {
     const url = new URL(req.url);
@@ -70,10 +53,11 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
     const parsed = readParams(url, todayInIndia());
     if (parsed.error) return fail(req, ctx, parsed.error[0], 400, parsed.error[1]);
 
-    const [userLots, companyRes] = await Promise.all([
-      loadAllCurrentLots(companyId),
-      serviceRoleClient.schema("erp_master").from("companies").select("company_code, company_name").eq("id", companyId).maybeSingle(),
-    ]);
+    // Owner 2026-12-01: the Item Plan is the planner's own playground. Its saved quantities are NOT part of the downloaded plan any
+    // more (they used to be loaded here and counted, which put test lots into the Excel and tripped the self-check). The plan is the
+    // engine's own plan from stock, the recorded orders and demand only.
+    const userLots: OptimizerManualLot[] = [];
+    const companyRes = await serviceRoleClient.schema("erp_master").from("companies").select("company_code, company_name").eq("id", companyId).maybeSingle();
     const plan = await computePlanning({ companyId, ...parsed.params!, extraMonths: ROLLING_EXTRA_MONTHS, manualLots: userLots, scheduleChecks: true });
     const { req: reqData, projection, projectionAdvice, projectionPure, projectionShown, assembly, calendar, vendorOptions, selections } = plan._internal;
     const mattersForGaps = (m: string) => {
@@ -111,6 +95,8 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
       ? { qty: inOrderUnit(qtyBase ?? null, orderUnit), uom: orderUnit.order_uom_code, per: orderUnit.base_per_order_unit }
       : { qty: dq(id, qtyBase), uom: uomOf(id), per: unitOf(id)?.base_per_unit ?? 1 });
     const rowById = new Map(reqData.output.rows.map((r) => [r.material_id, r]));
+    // Owner 2026-12-03: stock a GRN has put into QA is not counted, but each QA lot is listed with its QA / GRN / PO / CSN numbers.
+    const qaLots = await loadQaLots(companyId, [...rowById.keys()], reqData.materials, calendar.asOf);
     const days = dayRange(calendar.asOf, calendar.horizonEnd);
 
     // Supplier of a PO / CSN arrival, port → plant days, group labels — one bulk round.
@@ -275,15 +261,58 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
         return { cover: l.cover_days, min: l.min_days, max: l.max_days, minD: whole(l.cover_days), maxD: whole(l.max_cover_days !== null && l.max_days !== null ? Math.min(l.max_cover_days, l.max_days) : l.max_cover_days), beyond: l.max_cover_days === null, reserve: q(l.reserve_qty), excess: q(ownPool.reduce((sum, p) => sum + p.qty, 0)), excess_split: ownPool.map((p) => `${nameOf(p.material_id)}: ${dq(p.material_id, p.qty)} ${uomOf(p.material_id) ?? ""}`.trim()).join("\n") };
       };
       // Owner 2026-11-07: the cover on the evening BEFORE the landing day, so the sheet can show 'before → after' for one order.
-      const dayBefore = (days: typeof fam.days_a, key: string, date: string | null) => {
+      // Owner 2026-11-18: a level has a day record only on days something happens to IT; on any other date its state is the latest
+      // earlier record carried over the quiet days (cover shrinks one day per day, the free stock stays), so no cell is left blank.
+      // Owner 2026-11-18: where the stock outlasts the plan the engine gives no day count. Show the days up to the plan's last day of use for this
+      // level, and what is still left after it (the spare), instead of a blank.
+      const lastUseDayOf = (key: string): string | null => {
+        const lv = levelMap.get(key);
+        if (!lv) return null;
+        const prefix = `${lv.level_kind}|${lv.level_id}|`;
+        let max: string | null = null;
+        for (const k of levelUse.keys()) if (k.startsWith(prefix)) { const d = k.slice(prefix.length); if (max === null || d > max) max = d; }
+        return max;
+      };
+      const useBetween = (key: string, fromExclusive: string, toInclusive: string): number => {
+        const lv = levelMap.get(key);
+        if (!lv) return 0;
+        const prefix = `${lv.level_kind}|${lv.level_id}|`;
+        let sum = 0;
+        for (const [k, v] of levelUse) if (k.startsWith(prefix)) { const d = k.slice(prefix.length); if (d > fromExclusive && d <= toInclusive) sum += v; }
+        return q(sum);
+      };
+      // Owner 2026-11-18: exact records only. The planner keeps the day before and the day of every landing, so nothing is estimated
+      // (a carried-forward guess ignored the pool top-ups of quiet days and showed false zeros).
+      const stateNear = (days: typeof fam.days_a, key: string, date: string | null) => {
+        const base = stateAt(days, key, date);
+        if (!base || !date) return null;
+        const reserveAtDate: number | null = base.reserve ?? null;
+        let coverBeyond: { days: number; left: number } | null = null;
+        if (base.minD === null && reserveAtDate !== null) {
+          const lastUse = lastUseDayOf(key);
+          if (lastUse && lastUse >= date) coverBeyond = { days: daysBetweenIso(date, lastUse), left: Math.max(0, reserveAtDate - useBetween(key, date, lastUse)) };
+        }
+        // Max cover is capped by the plan too: no day count means the reserve plus the level's own spare outlasts it.
+        let maxBeyond: { days: number; left: number } | null = null;
+        if (base.maxD === null && reserveAtDate !== null) {
+          const lastUse = lastUseDayOf(key);
+          if (lastUse && lastUse >= date) maxBeyond = { days: daysBetweenIso(date, lastUse), left: Math.max(0, reserveAtDate + (base.excess ?? 0) - useBetween(key, date, lastUse)) };
+        }
+        return { ...base, reserveAtDate, coverBeyond, maxBeyond };
+      };
+      // The state on the evening BEFORE the landing day. A lot that lands on the as-of day itself has no earlier record: its "before" is today's own state.
+      const stateBefore = (days: typeof fam.days_a, key: string, date: string | null) => {
         if (!date) return null;
-        // level_days holds only the days something happens: take the latest day strictly before this one.
-        const prior = days.filter((x) => x.day < date && x.levels.some((l) => l.level_key === key)).map((x) => x.day).sort().pop();
-        const cover = prior ? stateAt(days, key, prior)?.minD ?? null : null;
-        if (!prior || cover === null) return null;
-        // No event between: the cover only shrinks one day per day, so the evening before this day = cover at the prior event day minus the quiet days in between.
-        const gap = Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${prior}T00:00:00Z`)) / 86_400_000) - 1;
-        return Math.max(0, cover - Math.max(0, gap));
+        return stateNear(days, key, addDaysToIso(date, -1)) ?? (date <= calendar.asOf ? stateNear(days, key, calendar.asOf) : null);
+      };
+      const dayBefore = (days: typeof fam.days_a, key: string, date: string | null) => stateBefore(days, key, date)?.minD ?? null;
+      // What this level's reserve actually gained on the landing day: closing reserve - opening reserve + that day's use.
+      const reserveGain = (days: typeof fam.days_a, lv: { level_key: string; level_kind: string; level_id: string }, date: string | null) => {
+        if (!date) return null;
+        const after = stateNear(days, lv.level_key, date)?.reserveAtDate ?? null;
+        const before = stateBefore(days, lv.level_key, date)?.reserveAtDate ?? null;
+        if (after === null || before === null) return null;
+        return Math.max(0, round(after - before + (proRata(lv, date) ?? 0)));
       };
       const statusOf = (st: ReturnType<typeof stateAt>, without: boolean) => {
         if (!st || st.cover === null || st.min === null) return "";
@@ -323,8 +352,8 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
           const arr = arrivalByRefMat.get(`${a.reference}|${a.material_id}`);
           const cells = ev?.reschedule_key ? bestCells(ev.reschedule_key, a.recorded ?? null, fu as never, uomOf(a.material_id) ?? "KG") : { etd: "", port: "", plant: "", why: "", absent: "", action: "" };
           // Owner 2026-11-12: an existing order's Min / Max count only today's stock and the existing orders (no suggested lot); a suggested lot that lands before it is mentioned, not counted.
-          const stA = stateAt(fam.days_a_pure, lv.level_key, a.recorded);
-          const stB = stateAt(fam.days_b_pure, lv.level_key, a.advised);
+          const stA = stateNear(fam.days_a_pure, lv.level_key, a.recorded);
+          const stB = stateNear(fam.days_b_pure, lv.level_key, a.advised);
           const lotsBefore = (lots: ReadonlyArray<{ day: string; material_id: string; qty_base: number }>, date: string | null) => (date ? lots.filter((l) => l.day >= calendar.asOf && l.day <= date && lv.members.includes(l.material_id)).map((l) => ({ day: l.day, material: nameOf(l.material_id), qty: q(l.qty_base) })) : []);
           const toLevel = allocOf(fam.alloc_b, a.source_key, lv.level_kind, lv.level_id);
           rows.push({
@@ -335,6 +364,7 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
             arr_note: arr?.shared_note ?? "", rec: recOf(ev?.csn_id),
             prorata_a: proRata(lv, a.recorded ?? null), prorata_b: proRata(lv, a.advised ?? null),
             min_a_before: dayBefore(fam.days_a_pure, lv.level_key, a.recorded ?? null), min_b_before: dayBefore(fam.days_b_pure, lv.level_key, a.advised ?? null),
+            max_a_x: stA?.maxBeyond ?? null, max_b_x: stB?.maxBeyond ?? null, min_a_x: stA?.coverBeyond ?? null, min_b_x: stB?.coverBeyond ?? null, min_a_before_x: stateBefore(fam.days_a_pure, lv.level_key, a.recorded ?? null)?.coverBeyond ?? null, min_b_before_x: stateBefore(fam.days_b_pure, lv.level_key, a.advised ?? null)?.coverBeyond ?? null, into_reserve: reserveGain(fam.days_a_pure, lv, a.recorded ?? null),
             new_lots_a: lotsBefore(urgentLots, a.recorded ?? null), new_lots_b: lotsBefore(urgentLots, a.advised ?? null),
           });
         }
@@ -346,8 +376,8 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
           const buy = buyOf(ref) ?? advisory.find((x) => x.material_id === lot.material_id);
           const dayA = a?.day ?? null;
           const dayB = b?.day ?? null;
-          const stA = stateAt(fam.days_a, lv.level_key, dayA ?? dayB);
-          const stB = stateAt(fam.days_b, lv.level_key, dayB ?? dayA);
+          const stA = stateNear(fam.days_a, lv.level_key, dayA ?? dayB);
+          const stB = stateNear(fam.days_b, lv.level_key, dayB ?? dayA);
           const toLevel = b ? allocOf(fam.alloc_b, ref, lv.level_kind, lv.level_id) : allocOf(fam.alloc_a, ref, lv.level_kind, lv.level_id);
           const lg = legs(lot.material_id, buy?.vendor_id, dayB ?? dayA);
           const flag = a && b ? (dayA === dayB ? "both" : "both, dates differ") : a ? "recorded dates only" : "engine dates only";
@@ -364,6 +394,7 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
             prorata_a: proRata(lv, dayA), prorata_b: proRata(lv, dayB),
             // Owner 2026-11-17: the 'before landing' cover of a new order is on the SAME basis as section 2 (stock + recorded orders only, no suggested lot).
             min_a_before: dayBefore(fam.days_a_pure, lv.level_key, dayA), min_b_before: dayBefore(fam.days_b_pure, lv.level_key, dayB),
+            max_a_x: stA?.maxBeyond ?? null, max_b_x: stB?.maxBeyond ?? null, min_a_x: stA?.coverBeyond ?? null, min_b_x: stB?.coverBeyond ?? null, min_a_before_x: stateBefore(fam.days_a_pure, lv.level_key, dayA)?.coverBeyond ?? null, min_b_before_x: stateBefore(fam.days_b_pure, lv.level_key, dayB)?.coverBeyond ?? null, into_reserve: reserveGain(fam.days_a, lv, dayA ?? dayB),
             alternatives: buy ? altText(alternativesFor(buy, dayA ?? dayB)) : "",
           });
         }
@@ -556,7 +587,8 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
         // Owner 2026-10-28: what an engine lot is connected at — the cover that triggered it (the group's free stock for a group need) and the item's own Min it was compared with.
         const buy = p.source === "ENGINE" ? advisory.find((b) => memberSet.has(b.material_id) && nameOf(b.material_id) === p.material && b.lots.some((l) => l.plant_eta === p.date)) : undefined;
         return {
-          ...p, max_days: p.date ? gridByDay.get(p.date)?.max_days ?? null : null, min_days: p.date ? gridByDay.get(p.date)?.min_days ?? null : null,
+          ...p, prorata: p.date ? inUnit(fu, gridByDay.get(p.date)?.use ?? 0) || null : null,
+          max_days: p.date ? gridByDay.get(p.date)?.max_days ?? null : null, min_days: p.date ? gridByDay.get(p.date)?.min_days ?? null : null,
           max_days_est: p.date ? gridByDay.get(p.date)?.max_days_est ?? null : null, min_days_est: p.date ? gridByDay.get(p.date)?.min_days_est ?? null : null,
           trigger_cover_days: buy?.trigger_cover_days ?? null, trigger_min_days: buy?.trigger_min_days ?? null, trigger_kind: buy?.need_kind ?? null, min_gap: buy?.min_gap ?? null,
           min_dip: buy?.min_dip ? { ...buy.min_dip, level_label: buy.min_dip.level_kind === "GROUP" ? groupLabel.get(buy.min_dip.level_label_id) ?? "group" : nameOf(buy.min_dip.level_label_id) } : null,
@@ -584,9 +616,23 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
       const refillWhy = !refillChoice ? null
         : refillChoice.scores.length === 0 ? "no item of this family sits in two levels, so all methods give the same plan"
         : `chosen by the system: ${refillChoice.scores.map((x) => `${refillLabel[x.method]} → ${x.days_below_min} level-days below Min, buys ${Math.round(x.buy_qty).toLocaleString("en-US")}`).join(" · ")}`;
+      // The family's average daily use over its demand days: the basis for "if it passes QA the cover grows by N days".
+      const familyDailyUse = () => {
+        const byDay = new Map<string, number>();
+        for (const r of memberRows) byDay.set(r.day, (byDay.get(r.day) ?? 0) + Number(r.demand_qty_base ?? 0));
+        const active = [...byDay.values()].filter((v) => v > 0.000001);
+        return active.length > 0 ? active.reduce((a, v) => a + v, 0) / active.length : 0;
+      };
+      // Owner 2026-11-30: the Prediction / projection table also shows the day's pro-rata (daily use) on the lot's date.
+      const sectionsShown = sections ? {
+        ...sections,
+        projection_total: (sections.projection_total ?? []).map((p: { engine_eta?: string | null }) => ({
+          ...p, prorata: p.engine_eta ? inUnit(fu, gridByDay.get(String(p.engine_eta).slice(0, 10))?.use ?? 0) || null : null,
+        })),
+      } : null;
       blocks.push({
         kind, together_note: togetherNote,
-        refill_method: refillChoice ? refillLabel[refillChoice.method] : null, refill_method_why: refillWhy, ...(family.is_family ? (sections ?? {}) : {}),
+        refill_method: refillChoice ? refillLabel[refillChoice.method] : null, refill_method_why: refillWhy, ...(family.is_family ? (sectionsShown ?? {}) : sectionsShown ? { level_sections: sectionsShown.level_sections, projection_total: sectionsShown.projection_total } : {}),
         waterfall: buildWaterfallView({
           projection, asOf: calendar.asOf, memberSet, groupSet,
           groupLabel: (g) => groupLabel.get(g) ?? "—",
@@ -620,12 +666,14 @@ export async function getMtsRollingPlanHandler(req: Request, ctx: ReqHandlerCont
         qa_stock: memberIds.map((m) => ({ material: nameOf(m), uom: uomOf(m) ?? "", qty: dq(m, Number((rowById.get(m) as { stock?: { quality_inspection?: number } } | undefined)?.stock?.quality_inspection ?? 0)) ?? 0 })).filter((x) => x.qty > 0.5),
         qa_extra_days: (() => {
           const qaBase = memberIds.reduce((sum, m) => sum + Number((rowById.get(m) as { stock?: { quality_inspection?: number } } | undefined)?.stock?.quality_inspection ?? 0), 0);
-          const byDay = new Map<string, number>();
-          for (const r of memberRows) byDay.set(r.day, (byDay.get(r.day) ?? 0) + Number(r.demand_qty_base ?? 0));
-          const active = [...byDay.values()].filter((v) => v > 0.000001);
-          const daily = active.length > 0 ? active.reduce((a, v) => a + v, 0) / active.length : 0;
-          return qaBase > 0.5 && daily > 0.000001 ? Math.floor(qaBase / daily + 1e-9) : null;
+          return coverDaysFromQa(qaBase, familyDailyUse());
         })(),
+        // Each QA lot of this family: what is in QA, from which GRN / PO / CSN, since when, and the days of cover it adds if it passes.
+        qa_lots: qaLots.filter((l) => memberSet.has(l.material_id)).map((l) => ({
+          material: nameOf(l.material_id), uom: uomOf(l.material_id) ?? "", qty: dq(l.material_id, l.qty_base) ?? l.qty_base,
+          qa_number: l.qa_number, grn_number: l.grn_number, grn_date: l.grn_date, in_qa_since: l.in_qa_since, age_days: l.age_days,
+          po_number: l.po_number, csn_number: l.csn_number, days_added: coverDaysFromQa(l.qty_base, familyDailyUse()),
+        })),
         first_shortage_day: grid.find((g) => g.closing < -0.000001)?.day ?? null,
         // Why the engine places no lot (owner 2026-10-21): shown on the block title line.
         gaps: memberIds.flatMap((m) => {

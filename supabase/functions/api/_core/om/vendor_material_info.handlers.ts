@@ -229,6 +229,22 @@ function normalizeUomList(input: unknown): { uom_code: string; conversion_factor
     .filter((row) => row.uom_code && Number.isFinite(row.conversion_factor));
 }
 
+// A UoM row with a blank / 0 / negative factor must be rejected, not silently dropped by
+// normalizeUomList (a dropped row would leave the vendor card without a UoM the user thinks it has).
+function findInvalidUomFactorRow(input: unknown): string | null {
+  if (!Array.isArray(input)) return null;
+  for (const entry of input) {
+    const row = entry as Record<string, unknown>;
+    const uomCode = toTrimmedString(row.uom_code).toUpperCase();
+    if (!uomCode) continue;
+    const factor = Number(row.conversion_factor);
+    if (row.conversion_factor === null || row.conversion_factor === "" || !Number.isFinite(factor) || factor <= 0) {
+      return uomCode;
+    }
+  }
+  return null;
+}
+
 function normalizeCurrencyList(input: unknown): { currency_code: string; is_default: boolean }[] {
   if (!Array.isArray(input)) return [];
   return input
@@ -384,6 +400,10 @@ export async function createVendorMaterialInfoHandler(
       return vmiErrorResponse(req, ctx, "OM_MATERIAL_NOT_FOUND", 404, "Material not found");
     }
 
+    const badFactorUom = findInvalidUomFactorRow(body.uoms);
+    if (badFactorUom) {
+      return vmiErrorResponse(req, ctx, "OM_INVALID_UOM", 400, `Conversion factor for ${badFactorUom} must be greater than 0`);
+    }
     const uomList = normalizeUomList(body.uoms);
     if (uomList.length === 0) {
       return vmiErrorResponse(req, ctx, "OM_INVALID_UOM", 400, "At least one UOM is required");
@@ -612,6 +632,10 @@ export async function updateVendorMaterialInfoHandler(
 
     let uomList: ReturnType<typeof normalizeUomList> | null = null;
     if (body.uoms !== undefined) {
+      const badFactorUom = findInvalidUomFactorRow(body.uoms);
+      if (badFactorUom) {
+        return vmiErrorResponse(req, ctx, "OM_INVALID_UOM", 400, `Conversion factor for ${badFactorUom} must be greater than 0`);
+      }
       uomList = normalizeUomList(body.uoms);
       if (uomList.length === 0) {
         return vmiErrorResponse(req, ctx, "OM_INVALID_UOM", 400, "At least one UOM is required");

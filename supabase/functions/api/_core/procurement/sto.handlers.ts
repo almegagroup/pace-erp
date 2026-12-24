@@ -13,6 +13,7 @@ import { resolveUserDisplayNames } from "../../_shared/resolveUserDisplayNames.t
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { todayIsoInKolkata } from "../../_shared/dateUtils.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
+import { clearStaleCsnReschedules, reinstateErrorStatus } from "./reinstate.shared.ts";
 import { errorResponse, okResponse } from "../response.ts";
 import { assertCompanyScope, isCompanyScopeAdminBypass } from "../../_shared/companyScope.ts";
 import { readAclSnapshotDecisionAny } from "../../_shared/acl_snapshot.ts";
@@ -788,8 +789,17 @@ async function prepareCsnsForSto(sto: StoRow, lines: StoLineRow[], actor: string
   })));
 }
 
-async function transitionSto(sto: StoRow, nextStatus: string, actor: string, remarks: string | null): Promise<void> {
-  const csns = nextStatus === "CREATED" ? await prepareCsnsForSto(sto, await fetchStoLines(String(sto.id)), actor) : [];
+async function transitionSto(
+  sto: StoRow,
+  nextStatus: string,
+  actor: string,
+  remarks: string | null,
+  // A reinstated STO whose cancelled CSNs were just restored must not get new ones.
+  options: { skipCsnCreation?: boolean } = {},
+): Promise<void> {
+  const csns = nextStatus === "CREATED" && !options.skipCsnCreation
+    ? await prepareCsnsForSto(sto, await fetchStoLines(String(sto.id)), actor)
+    : [];
   const { error } = await serviceRoleClient.schema("erp_procurement").rpc("transition_sto_atomic", {
     p_sto_id: sto.id, p_from_status: sto.status, p_to_status: nextStatus,
     p_actor: actor, p_remarks: remarks, p_csns: csns,
@@ -1891,6 +1901,15 @@ export async function cancelSTOHandler(
     if (!reason) {
       return stoErrorResponse(req, ctx, "STO_CANCEL_REASON_REQUIRED", 400, "cancellation_reason is required.");
     }
+    // Cancelling an STO whose reinstate request is still pending is a withdrawal: back to CANCELLED exactly as
+    // the original cancel left it (re-running cancel_sto_atomic would re-stamp cancelled_at and lose the CSN match).
+    if (sto.reinstate_pending === true) {
+      const { error: withdrawError } = await serviceRoleClient.schema("erp_procurement").rpc("reinstate_sto_reject", {
+        p_sto_id: stoId, p_actor: ctx.auth_user_id, p_remarks: `Withdrawn: ${reason}`,
+      });
+      if (withdrawError) throw new Error(withdrawError.message);
+      return okResponse(await hydrateSto(stoId, ctx), ctx.request_id, req);
+    }
     if (["RECEIVED", "CLOSED", "CANCELLED"].includes(toUpperTrimmedString(sto.status))) {
       return stoErrorResponse(req, ctx, "STO_CANCEL_BLOCKED", 400, "STO cannot be cancelled after receipt or final closure.");
     }
@@ -1921,6 +1940,51 @@ export async function cancelSTOHandler(
     const status = code === "STO_NOT_FOUND" ? 404 : code === "STO_SCOPE_VIOLATION" ? 403 : 500;
     return stoErrorResponse(req, ctx, code, status, code);
   }
+}
+
+// ── Reinstate a cancelled STO (design: docs/superpowers/specs/2026-12-09-po-sto-reinstate-design.md) ──
+
+export async function reinstateSTOHandler(
+  req: Request,
+  ctx: ProcurementHandlerContext,
+): Promise<Response> {
+  try {
+    assertProcurementReadRole(ctx);
+    const stoId = getIdFromPath(req);
+    const body = await parseBody(req);
+    const reason = toTrimmedString(body.reason);
+    const sto = await fetchSto(stoId);
+    await assertStoVisibleToContext(ctx, sto);
+    if (!reason) {
+      return stoErrorResponse(req, ctx, "STO_REINSTATE_REASON_REQUIRED", 400, "A reinstate reason is required.");
+    }
+
+    const { error } = await serviceRoleClient.schema("erp_procurement").rpc("reinstate_sto_request", {
+      p_sto_id: stoId, p_reason: reason, p_actor: ctx.auth_user_id,
+    });
+    if (error) throw new Error(String(error.message ?? "STO_REINSTATE_FAILED").split("\n")[0]);
+
+    return okResponse(await hydrateSto(stoId, ctx), ctx.request_id, req);
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "STO_REINSTATE_FAILED";
+    const status = code === "STO_SCOPE_VIOLATION" ? 403 : reinstateErrorStatus(code);
+    return stoErrorResponse(req, ctx, code, status, code);
+  }
+}
+
+// Approve side of a reinstate: bring this STO's own cancelled CSNs back (same numbers) and drop their stale
+// planning reschedules. Returns how many came back; 0 means "none existed, create them the normal way".
+async function restoreReinstatedStoCsns(stoId: string, actor: string): Promise<number> {
+  const { data, error } = await serviceRoleClient.schema("erp_procurement").rpc("reinstate_sto_restore_csns", {
+    p_sto_id: stoId, p_actor: actor,
+  });
+  if (error) throw new Error(error.message);
+  const restored = Number(data ?? 0);
+  if (restored > 0) {
+    const { data: csnRows } = await serviceRoleClient.schema("erp_procurement").from("consignment_note").select("id").eq("sto_id", stoId);
+    await clearStaleCsnReschedules(((csnRows ?? []) as JsonRecord[]).map((row) => toTrimmedString(row.id)), actor);
+  }
+  return restored;
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -2341,7 +2405,19 @@ export async function approveSTOHandler(
       return stoErrorResponse(req, ctx, "STO_APPROVAL_STATE_INVALID", 422, "STO is not pending approval.");
     }
 
-    await transitionSto(sto, "CREATED", ctx.auth_user_id, toTrimmedString(body.remarks) || null);
+    // A reinstated (previously cancelled) STO gets its own CSNs back instead of new ones. The requester may not
+    // approve their own request (SA/GA/Director/ACL-MASTER keep the blanket override they have on ordinary approval).
+    let restoredCsnCount = 0;
+    if (sto.reinstate_pending === true) {
+      if (toTrimmedString(sto.reinstate_requested_by) === ctx.auth_user_id && !hasBlanketApprovalOverride(ctx)) {
+        throw new Error("PROCUREMENT_SELF_APPROVAL_FORBIDDEN");
+      }
+      restoredCsnCount = await restoreReinstatedStoCsns(stoId, ctx.auth_user_id);
+    }
+
+    await transitionSto(sto, "CREATED", ctx.auth_user_id, toTrimmedString(body.remarks) || null, {
+      skipCsnCreation: restoredCsnCount > 0,
+    });
     return okResponse(await hydrateSto(stoId, ctx), ctx.request_id, req);
   } catch (error) {
     const code = error instanceof Error ? error.message : "STO_APPROVE_FAILED";
@@ -2374,6 +2450,15 @@ export async function rejectSTOHandler(
 
     if (toUpperTrimmedString(sto.status) !== "PENDING_APPROVAL") {
       return stoErrorResponse(req, ctx, "STO_APPROVAL_STATE_INVALID", 422, "STO is not pending approval.");
+    }
+
+    // A rejected reinstate returns the STO to CANCELLED, never DRAFT.
+    if (sto.reinstate_pending === true) {
+      const { error: reinstateRejectError } = await serviceRoleClient.schema("erp_procurement").rpc("reinstate_sto_reject", {
+        p_sto_id: stoId, p_actor: ctx.auth_user_id, p_remarks: remarks,
+      });
+      if (reinstateRejectError) throw new Error("STO_REJECT_FAILED");
+      return okResponse(await hydrateSto(stoId, ctx), ctx.request_id, req);
     }
 
     const { data: updatedSto, error } = await serviceRoleClient

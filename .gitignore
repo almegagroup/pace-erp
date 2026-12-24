@@ -47,3 +47,6 @@ repo-context/
 .claude/
 .mcp.json
 .mcp.codex.local.json
+
+# graphify output (local, regenerable)
+graphify-out/

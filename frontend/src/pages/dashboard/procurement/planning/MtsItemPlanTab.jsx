@@ -13,7 +13,7 @@
  * Authority: Frontend (numbers come from the backend engine only)
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import ErpDenseGrid from "../../../../components/data/ErpDenseGrid.jsx";
 import { copyTableRowsWithHeaders } from "../../../../components/data/tableClipboard.js";
@@ -22,6 +22,17 @@ import { pushToast } from "../../../../store/uiToast.js";
 import { getMtsItemPlan, getMtsItemPlanOtherCompanies, getMtsPlanning, listMtsItemPlanScenarios, reviewMtsItemPlanWithAi, saveMtsInboundReschedule, saveMtsItemPlanScenario, simulateMtsItemPlan } from "../procurementApi.js";
 import { TargetWhatIf, VendorDateCompare } from "./MtsItemPlanWhatIf.jsx";
 import { lotVendorFlags } from "./mtsItemPlanLots.js";
+import { applySheetDeltas, typedToDeltas } from "./mtsSheetGrid.js";
+import MtsItemPlanLevelGrid from "./MtsItemPlanLevelGrid.jsx";
+import { levelGridRows, levelGridSpec } from "./mtsLevelGrid.js";
+import MtsItemPlanLotDetail from "./MtsItemPlanLotDetail.jsx";
+import MtsItemPlanLotsTable from "./MtsItemPlanLotsTable.jsx";
+import { levelBlocks, openingPoolByMaterial } from "./mtsLevelBlocks.js";
+import MtsItemPlanLotDistribution from "./MtsItemPlanLotDistribution.jsx";
+import MtsItemPlanQaLots from "./MtsItemPlanQaLots.jsx";
+import { qaLotRows } from "./mtsQaLots.js";
+import { lotsTableRows } from "./mtsLotsTable.js";
+import { csnOptions } from "./mtsLotLegs.js";
 import { makeDisplayUnits, orderQtyText, qtyInDisplayUnit } from "./mtsOrderUnit.js";
 import { PO22_LIVE_QUERY } from "./mtsLiveQuery.js";
 import MtsWaterfallPanel, { WaterfallVerdict } from "./MtsWaterfallPanel.jsx";
@@ -104,6 +115,14 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
   const effMonth = effAsOf ? effAsOf.slice(0, 7) : planMonth;
   // P4: the user's own lots (draft while editing; null = not editing), AI review result.
   const [lotDraft, setLotDraft] = useState(null);
+  // Owner 2026-11-28: what the user typed in Quantity to Dispatch (base UoM, may be negative); the table recalculates from it at once.
+  const [typedLots, setTypedLots] = useState({});
+  // Owner 2026-11-30: per typed day, where the lot comes from — a new order (vendor) or an existing not-yet-shipped CSN / PO.
+  const [lotChoices, setLotChoices] = useState({});
+  // Owner 2026-12-01: another item / vendor tried on an engine (projection) lot in the Lots table — display only.
+  const [lotPicks, setLotPicks] = useState({});
+  useEffect(() => { if (lotDraft === null) { setTypedLots({}); setLotChoices({}); } }, [lotDraft]);
+  useEffect(() => { setLotPicks({}); }, [materialId]);
   const [question, setQuestion] = useState("");
   const [aiResult, setAiResult] = useState(null);
   const [aiBusy, setAiBusy] = useState(false);
@@ -251,14 +270,6 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
     })).sort((a, b) => a.member.localeCompare(b.member));
   }, [view, memberName]);
 
-  // Your own Quantity to Dispatch per day for the selected item (draft first, else saved).
-  const ownDispatch = useMemo(() => {
-    const map = new Map();
-    for (const l of lotDraft ?? plan?.scenario?.manual_lots ?? []) {
-      if (l.material_id === materialId && Number(l.qty_base) > 0) map.set(l.plant_eta, (map.get(l.plant_eta) ?? 0) + Number(l.qty_base));
-    }
-    return map;
-  }, [lotDraft, plan, materialId]);
   function setDispatchQty(day, value) {
     const qty = Number(value);
     const base = lotDraft ?? plan?.scenario?.manual_lots ?? [];
@@ -266,8 +277,51 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
     const vendorId = base.find(same)?.vendor_id ?? null;
     const next = [...base.filter((l) => !same(l)), ...(qty > 0 ? [{ material_id: materialId, plant_eta: day, qty_base: qty, vendor_id: vendorId }] : [])];
     setLotDraft(next);
-    void runPreview({ lots: next, label: "Quantity to Dispatch changed" });
+    setTypedLots((current) => ({ ...current, [day]: qty }));
+    // The table recalculates instantly (sheet rules). The engine check is a separate, explicit click.
   }
+  function chooseLotSource(day, patch) {
+    setLotChoices((current) => ({ ...current, [day]: { source: "NEW", vendorId: "", csnKey: "", ...current[day], ...patch } }));
+    if (patch.csnKey) {
+      const option = csnOptions(plan?.arrivals, materialId).find((c) => c.key === patch.csnKey);
+      if (option) setDispatchQty(day, option.qty); // bringing a CSN here: its quantity is this day's lot
+    }
+  }
+  // A chosen existing CSN leaves its own date (the try-on view only): its quantity comes off that date's arrival.
+  const csnMoves = useMemo(() => Object.entries(lotChoices).flatMap(([day, pick]) => {
+    if (pick?.source !== "CSN" || !pick.csnKey) return [];
+    const option = csnOptions(plan?.arrivals, materialId).find((c) => c.key === pick.csnKey);
+    return option?.eta_plant ? [{ from: option.eta_plant, to: day, qty: Number(option.qty) || 0 }] : [];
+  }), [lotChoices, plan, materialId]);
+  const csnExtraLots = useMemo(() => csnMoves.map((move) => ({ day: move.from, qty: -move.qty })), [csnMoves]);
+  // Owner 2026-11-28: like the sheet, the Quantity to Dispatch cell IS the day's lot (engine lot or yours):
+  // typing replaces it (0 / empty removes it) and the table recalculates from the saved plan's grid.
+  const plannedByDay = useMemo(() => {
+    const map = {};
+    for (const row of plan?.grid ?? []) map[row.day] = Number(row.planned_lot ?? 0);
+    return map;
+  }, [plan]);
+  const sheetGrid = useMemo(
+    () => (Object.keys(typedLots).length
+      ? applySheetDeltas(plan?.grid ?? [], (() => {
+        const deltas = typedToDeltas(typedLots, plannedByDay);
+        for (const move of csnMoves) deltas[move.from] = (deltas[move.from] ?? 0) - move.qty;
+        return deltas;
+      })())
+      : (view?.grid ?? [])),
+    [view, plan, typedLots, plannedByDay, csnMoves],
+  );
+  const levelModel = useMemo(
+    () => levelBlocks({ levelsDaily: plan?.levels_daily, events: plan?.waterfall?.events, typedLots, plannedByDay, materialLabel: memberName.get(materialId) ?? null, extraLots: csnExtraLots, openingByMaterial: openingPoolByMaterial(plan?.waterfall) }),
+    [plan, typedLots, plannedByDay, memberName, materialId, csnExtraLots],
+  );
+  const lotRows = useMemo(
+    () => lotsTableRows({ plan, materialId, materialLabel: memberName.get(materialId) ?? null, typedLots, choices: lotChoices, sheetGrid, model: levelModel, picks: lotPicks }),
+    [plan, materialId, memberName, typedLots, lotChoices, sheetGrid, levelModel, lotPicks],
+  );
+  const levelGridData = useMemo(() => levelGridRows({ sheetGrid, model: levelModel, statusLabel: (status) => STATUS_LABEL[status] ?? status }), [sheetGrid, levelModel]);
+  const levelGridCols = useMemo(() => levelGridSpec(levelModel.blocks.map((b) => b.label), uom), [levelModel, uom]);
+
 
   const predictionColumns = [
     { key: "source", label: "", width: "60px", render: (p) => (p.source === "YOU" ? <span className="bg-sky-100 px-1.5 py-0.5 text-xs font-semibold text-sky-800">You</span> : <span className="bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700">Engine</span>), copyValue: (p) => (p.source === "YOU" ? "You" : "Engine") },
@@ -288,22 +342,13 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
       <button type="button" onClick={() => setOpenDay((d) => (d === r.day ? "" : r.day))} className="text-left text-sky-800 hover:underline">{r.day}</button>
     ), copyValue: (r) => r.day },
     { key: "cc", label: "CC", width: "40px", render: (r) => (r.day === plan?.calendar?.as_of ? <span className="font-semibold text-emerald-700">CC</span> : ""), copyValue: (r) => (r.day === plan?.calendar?.as_of ? "CC" : "") },
-    { key: "source", label: "Demand", width: "100px", render: (r) => demandSourceLabel(monthSource.get(r.day.slice(0, 7))), copyValue: (r) => demandSourceLabel(monthSource.get(r.day.slice(0, 7))) },
-    {
-      key: "carry_forward", label: "Stock carry-forward", width: "190px",
-      render: (r) => {
-        const label = carryForwardLabel(r);
-        return label ? <span className="text-xs text-violet-800" title="No approved demand: stock stays physically available, but these days are not counted as active-demand coverage.">{label}</span> : "";
-      },
-      copyValue: (r) => carryForwardLabel(r),
-    },
     { key: "opening", label: `Opening (${familyUom})`, width: "120px", align: "right", render: (r) => fq(r.opening), copyValue: (r) => fq(r.opening) },
     { key: "arrivals", label: `ETA to Plant (${familyUom})`, width: "130px", align: "right", render: (r) => (r.arrivals ? fq(r.arrivals) : ""), copyValue: (r) => (r.arrivals ? fq(r.arrivals) : "") },
     {
       // Sheet PLANNING "Quantity to Dispatch": the engine's lots, overwritten by typing your own.
       key: "planned_lot", label: `Quantity to Dispatch (${selUom})`, width: "180px", align: "right", filterable: false,
       render: (r) => {
-        const own = ownDispatch.get(r.day);
+        const own = typedLots[r.day];
         const baseShown = own ?? (r.planned_lot || "");
         // Typed and shown in the selected item's display unit; stored in base UoM.
         const shown = baseShown === "" ? "" : Math.round((Number(baseShown) / selFactor) * 1000) / 1000;
@@ -311,7 +356,6 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
           <input
             key={`${r.day}|${shown}`}
             type="number"
-            min="0"
             defaultValue={shown}
             title={own !== undefined ? "Your quantity (not saved until you Save)" : r.planned_lot ? "Engine lot — type to change" : "Type a quantity to dispatch on this day"}
             onBlur={(event) => { if (String(event.target.value) !== String(shown)) setDispatchQty(r.day, event.target.value === "" ? 0 : Number(event.target.value) * selFactor); }}
@@ -319,29 +363,23 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
             className={`h-6 w-24 border px-1 text-right text-xs outline-none ${own !== undefined ? "border-sky-500 bg-sky-100 font-semibold text-sky-900" : r.planned_lot ? "border-slate-300 bg-white font-semibold text-sky-800" : "border-transparent bg-transparent hover:border-slate-300"}`}
           />
         );
-        // Same day as an engine lot (or another member's lot): show the extra so the row adds up.
-        const extra = own !== undefined ? Math.round(((r.planned_lot ?? 0) - own) * 1000) / 1000 : 0;
-        return extra > 0.001 ? (
-          <span className="flex items-center justify-end gap-1">
-            {input}
-            <span className="text-[10px] text-slate-600" title="Engine lot on the same day">{`+${mqn(extra, materialId)} engine`}</span>
-          </span>
-        ) : input;
+        return input;
       },
       copyValue: (r) => (r.planned_lot ? mqn(r.planned_lot, materialId) : ""),
     },
     { key: "use", label: `Pro-rata Use (${familyUom})`, width: "130px", align: "right", render: (r) => fq(r.use), copyValue: (r) => fq(r.use) },
-    // Group demand that no member's stock could carry that day (shortage of the whole group).
-    { key: "unmet_group", label: "Group shortfall", width: "110px", align: "right", render: (r) => (r.unmet_group >= 0.001 ? <span className="font-semibold text-rose-700" title="Group demand no member had stock for">{fq(r.unmet_group)}</span> : ""), copyValue: (r) => (r.unmet_group >= 0.001 ? fq(r.unmet_group) : "") },
     { key: "closing", label: `Closing (${familyUom})`, width: "120px", align: "right", render: (r) => <span className={r.closing < 0 ? "font-semibold text-rose-700" : ""}>{fq(r.closing)}</span>, copyValue: (r) => fq(r.closing) },
-    { key: "max_days", label: "Max Days", width: "80px", align: "right", render: (r) => fmtDays(r.max_days), copyValue: (r) => r.max_days ?? "" },
     {
-      key: "prorata_max_days", label: "Prorata Max Days", width: "130px", align: "right",
-      render: (r) => <span title="Closing stock ÷ this row's Pro-rata Use. This is an audit value; engine Max Days still follows future approved demand.">{fmtDays(r.prorata_max_days)}</span>,
+      key: "prorata_max_days", label: "Max Days (stock ÷ pro-rata)", width: "170px", align: "right",
+      render: (r) => <span title="Closing stock ÷ this row's Pro-rata Use. Same as the Google sheet MAX DAYS. The Engine Max Days column follows future approved demand.">{fmtDays(r.prorata_max_days)}</span>,
       copyValue: (r) => r.prorata_max_days ?? "",
     },
     { key: "min_stock", label: `Min Stock (${familyUom})`, width: "120px", align: "right", render: (r) => fq(r.min_stock), copyValue: (r) => fq(r.min_stock) },
-    { key: "min_days", label: "Min Days", width: "80px", align: "right", render: (r) => fmtDays(r.min_days), copyValue: (r) => r.min_days ?? "" },
+    {
+      key: "prorata_min_days", label: "Min Days (before landing ÷ pro-rata)", width: "210px", align: "right",
+      render: (r) => <span title="Min Stock ÷ this row's Pro-rata Use. Same as the Google sheet MIN DAYS. The Engine Min Days column follows future approved demand.">{fmtDays(r.prorata_min_days)}</span>,
+      copyValue: (r) => r.prorata_min_days ?? "",
+    },
     {
       // Owner 2026-10-22: what arrives this day, from where, in what state, for what and why.
       key: "events", label: "What arrives — member · consignment · vendor · status · for · why", width: "560px", filterable: false,
@@ -365,6 +403,20 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
       )),
       copyValue: (r) => (r.events ?? []).map((e) => [e.kind, e.member, e.qty, e.reference, e.vendor, e.status, e.covers, e.why].filter(Boolean).join(" | ")).join("\n"),
     },
+
+    { key: "max_days", label: "Engine Max Days (looks ahead)", width: "80px", align: "right", render: (r) => fmtDays(r.max_days), copyValue: (r) => r.max_days ?? "" },
+    { key: "min_days", label: "Engine Min Days (looks ahead)", width: "80px", align: "right", render: (r) => fmtDays(r.min_days), copyValue: (r) => r.min_days ?? "" },
+    { key: "source", label: "Demand", width: "100px", render: (r) => demandSourceLabel(monthSource.get(r.day.slice(0, 7))), copyValue: (r) => demandSourceLabel(monthSource.get(r.day.slice(0, 7))) },
+    {
+      key: "carry_forward", label: "Stock carry-forward", width: "190px",
+      render: (r) => {
+        const label = carryForwardLabel(r);
+        return label ? <span className="text-xs text-violet-800" title="No approved demand: stock stays physically available, but these days are not counted as active-demand coverage.">{label}</span> : "";
+      },
+      copyValue: (r) => carryForwardLabel(r),
+    },
+    // Group demand that no member's stock could carry that day (shortage of the whole group).
+    { key: "unmet_group", label: "Group shortfall", width: "110px", align: "right", render: (r) => (r.unmet_group >= 0.001 ? <span className="font-semibold text-rose-700" title="Group demand no member had stock for">{fq(r.unmet_group)}</span> : ""), copyValue: (r) => (r.unmet_group >= 0.001 ? fq(r.unmet_group) : "") },
   ];
 
   const memberColumns = [
@@ -643,17 +695,14 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
     }
   }
 
+  // Owner 2026-11-30: Excel = the screen — the day table, every level, the Pool and the Lots exactly as shown now, with the user's
+  // typed quantities / chosen CSN; the file says so when it includes unsaved changes.
   async function exportExcel() {
     try {
-      const { downloadColoredExcelFile } = await import("../../../../shared/downloadColoredExcelFile.js");
-      await downloadColoredExcelFile({
-        // File name carries the material code, never its UUID.
-        fileName: `po22_item_plan_${String(memberName.get(materialId) ?? "item").split(" ")[0].replace(/[^A-Za-z0-9_-]/g, "") || "item"}_${asOf}.xlsx`,
-        sheetName: "Item Plan",
-        columns: gridColumns.map((c) => ({ key: c.key, label: c.label, width: c.width, align: c.align })),
-        rows: plan?.grid ?? [],
-        getCellValue: (row, column) => gridColumns.find((c) => c.key === column.key)?.copyValue?.(row) ?? row[column.key] ?? "",
-        preambleRows: [
+      const [{ default: ExcelJS }, { buildItemPlanWorkbook }] = await Promise.all([import("exceljs"), import("./mtsItemPlanExcel.js")]);
+      const code = String(memberName.get(materialId) ?? "item").split(" ")[0].replace(/[^A-Za-z0-9_-]/g, "") || "item";
+      const workbook = buildItemPlanWorkbook(ExcelJS, {
+        title: [
           ["Company", companyText ?? ""],
           ["Item", memberName.get(materialId) ?? ""],
           ["Family members", (plan?.members ?? []).map((m) => `${m.material_code ?? ""} ${m.material_name}`.trim()).join("; ")],
@@ -661,7 +710,22 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
           ["Horizon end", plan?.calendar?.horizon_end ?? ""],
           ["Coverage rule", plan?.family?.is_family ? "Family allocator coverage" : "Max/Min Days = active approved-demand coverage; zero-demand dates carry physical stock forward separately."],
         ],
+        dayColumns: gridColumns.map((c) => ({ key: c.key, label: c.label })),
+        dayRows: sheetGrid,
+        getDayCell: (row, column) => gridColumns.find((c) => c.key === column.key)?.copyValue?.(row) ?? row[column.key] ?? "",
+        levelModel, lotRows, qaLots: qaLotRows(plan), distribution: levelModel.distribution, unitLabel: uom, levelGrid: plan?.family?.is_family ? { rows: levelGridData, spec: levelGridCols } : null,
+        unsaved: Object.keys(typedLots).length > 0 || csnMoves.length > 0 || Boolean(preview),
+        approximate: levelModel.approximate,
       });
+      const buffer = await workbook.xlsx.writeBuffer();
+      const url = window.URL.createObjectURL(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `po22_item_plan_${code}_${asOf}.xlsx`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      window.URL.revokeObjectURL(url);
     } catch (error) {
       pushToast({ message: errorText(error), tone: "error" });
     }
@@ -707,7 +771,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
             <button type="button" onClick={() => void runPreview()} disabled={previewBusy || (pending.length === 0 && lotDraft === null)} title="Moved arrival dates and your lots draft — see the effect before saving" className="h-7 border border-indigo-600 bg-indigo-600 px-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
               {previewBusy ? "Engine is calculating…" : "Preview changes"}
             </button>
-            <span className="text-xs text-slate-500">Move an arrival date, change your lots or try other Safety days, then Preview: Closing, Min days and Max days are recalculated. Nothing is saved.</span>
+            <span className="text-xs text-slate-500">Move an arrival date, change your lots or try other Safety days, then Preview. Typing a Quantity to Dispatch updates the table at once; Preview runs the full engine. Nothing is saved.</span>
           </div>
           {preview ? (
             <div className="grid gap-1 border-2 border-indigo-400 bg-indigo-50 p-2 text-xs">
@@ -764,14 +828,24 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
               </button>
             ))}
           </div>
-          <WaterfallVerdict waterfall={view.waterfall} futureOrders={view.future_orders} />
+          <MtsItemPlanQaLots plan={plan} />
+          <WaterfallVerdict waterfall={view.waterfall} futureOrders={view.future_orders} asOf={plan?.calendar?.as_of ?? asOf} unit={familyUom || "KG"} />
           <div className="grid gap-2">
+            {plan.family.is_family ? (
+              <MtsItemPlanLevelGrid
+                rows={levelGridData} spec={levelGridCols} qtyColumn={gridColumns.find((c) => c.key === "planned_lot")}
+                approximate={levelModel.approximate || Object.keys(typedLots).length > 0} note={levelModel.note}
+              />
+            ) : null}
+            <MtsItemPlanLotDetail plan={plan} materialId={materialId} typedLots={typedLots} choices={lotChoices} onChoose={chooseLotSource} unitLabel={uom} />
+            {plan.family.is_family ? <MtsItemPlanLotDistribution distribution={levelModel.distribution} levelLabels={levelModel.blocks.map((b) => b.label)} unitLabel={uom} approximate={levelModel.approximate} /> : null}
+            <MtsItemPlanLotsTable rows={lotRows} levelLabels={levelModel.blocks.map((b) => b.label)} unitLabel={uom} approximate={levelModel.approximate || Object.keys(typedLots).length > 0} onPick={(key, patch) => setLotPicks((current) => ({ ...current, [key]: { ...current[key], ...patch } }))} />
             <section className="grid content-start gap-1">
               <h3 className="text-sm font-semibold text-slate-800">Day by day {plan.family.is_family ? "(whole family)" : ""} — click a date for each member{preview ? <span className="ml-2 text-indigo-700">(PREVIEW)</span> : null}</h3>
               <ErpDenseGrid
                 {...GRID_PROPS}
                 columns={gridColumns}
-                rows={view.grid}
+                rows={sheetGrid}
                 rowKey={(r) => r.day}
                 renderExpandedRow={(r) => (openDay === r.day ? (
                   <div className="grid gap-1 bg-slate-50 p-2 text-xs">
@@ -802,7 +876,7 @@ export default function MtsItemPlanTab({ companyId, companyText, planMonth, asOf
               width="min(1100px, calc(100vw - 24px))"
             >
             <div className="grid content-start gap-3">
-              {panel === "waterfall" ? <MtsWaterfallPanel waterfall={view.waterfall} futureOrders={view.future_orders} /> : null}
+              {panel === "waterfall" ? <MtsWaterfallPanel waterfall={view.waterfall} futureOrders={view.future_orders} asOf={plan?.calendar?.as_of ?? asOf} unit={familyUom || "KG"} /> : null}
               {panel === "prediction" ? (
               <>
               <section className="grid gap-1 border border-amber-300 bg-amber-50 p-2">

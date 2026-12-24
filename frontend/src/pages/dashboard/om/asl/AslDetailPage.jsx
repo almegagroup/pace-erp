@@ -22,9 +22,11 @@ import { useUomsQuery } from "../../../../hooks/queries/useOmMasterQueries.js";
 import {
   changeVendorMaterialInfoStatus,
   getVendorMaterialInfo,
+  listMaterialUomConversions,
   unmapVendorMaterialInfo,
   updateVendorMaterialInfo,
 } from "../omApi.js";
+import { factorMismatch, masterFactorOf, unconfirmedMismatches } from "./aslUomFactor.js";
 
 const ASL_TRANSITIONS = {
   DRAFT: ["PENDING_APPROVAL"],
@@ -38,8 +40,13 @@ function makeUomRow(source) {
   return {
     key: crypto.randomUUID(),
     uom_code: source?.uom_code ?? "",
-    conversion_factor: String(source?.conversion_factor ?? "1"),
+    // A new row starts blank (filled from the Material Master once a UoM is picked), never a silent 1.
+    conversion_factor: source ? String(source.conversion_factor ?? "") : "",
     is_default: source?.is_default ?? false,
+    confirmed: false,
+    // What was saved, so an untouched mismatching row only warns and a changed one needs a tick.
+    original_uom: source?.uom_code ?? null,
+    original_factor: source?.conversion_factor ?? null,
   };
 }
 
@@ -88,6 +95,15 @@ export default function AslDetailPage() {
   const uomQuery = useUomsQuery({ is_active: true });
   const paymentTermQuery = usePaymentTermOptionsQuery();
   const record = detailQuery.data ?? null;
+  const conversionsQuery = useQuery({
+    queryKey: ["om", "material-uom-conversions", record?.material_id ?? ""],
+    queryFn: () => listMaterialUomConversions(record.material_id),
+    enabled: Boolean(record?.material_id),
+  });
+  const masterConversions = useMemo(
+    () => (Array.isArray(conversionsQuery.data?.data) ? conversionsQuery.data.data : []),
+    [conversionsQuery.data]
+  );
   const uoms = Array.isArray(uomQuery.data?.data) ? uomQuery.data.data : [];
   const paymentTerms = paymentTermQuery.paymentTerms;
   const loading = detailQuery.isLoading || uomQuery.isLoading || paymentTermQuery.isLoading;
@@ -130,8 +146,16 @@ export default function AslDetailPage() {
     setForm((current) => ({ ...current, [key]: value }));
   }
 
+  // Picking a UoM prefills the Material Master factor; editing the factor needs a fresh confirmation.
   function updateUomRow(key, field, value) {
-    setUomRows((rows) => rows.map((row) => (row.key === key ? { ...row, [field]: value } : row)));
+    setUomRows((rows) => rows.map((row) => {
+      if (row.key !== key) return row;
+      if (field === "uom_code") {
+        const master = masterFactorOf(masterConversions, value, record?.base_uom_code);
+        return { ...row, uom_code: value, conversion_factor: master === null ? "" : String(master), confirmed: false };
+      }
+      return { ...row, [field]: value, ...(field === "conversion_factor" ? { confirmed: false } : {}) };
+    }));
   }
 
   function updateCurrencyRow(key, field, value) {
@@ -146,9 +170,17 @@ export default function AslDetailPage() {
     if (!record?.id || !form) {
       return;
     }
+    if (uomRows.some((row) => row.uom_code && !(Number(row.conversion_factor) > 0))) {
+      setError("Enter a conversion factor greater than 0 for every UOM row (1 UOM = ___ base UOM).");
+      return;
+    }
     const validUoms = uomRows.filter((row) => row.uom_code && Number(row.conversion_factor) > 0);
     if (validUoms.length === 0) {
       setError("OM_INVALID_UOM");
+      return;
+    }
+    if (unconfirmedMismatches(uomRows, masterConversions, record.base_uom_code).length > 0) {
+      setError("A conversion factor differs from the Material Master. Tick \"Yes, this vendor's pack is different\" on each highlighted row, or correct it.");
       return;
     }
     const validCurrencies = currencyRows.filter((row) => row.currency_code);
@@ -372,7 +404,10 @@ export default function AslDetailPage() {
           <ErpSectionCard eyebrow="Procurement" title="Valid delivery UOMs (vendor-specific)">
             {editMode ? (
               <div className="grid gap-2">
-                {uomRows.map((row) => (
+                {uomRows.map((row) => {
+                  const mismatch = factorMismatch(row, masterConversions, record.base_uom_code);
+                  const untouched = row.original_uom === row.uom_code && Number(row.original_factor) === Number(row.conversion_factor);
+                  return (
                   <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] items-center gap-2">
                     <select
                       value={row.uom_code}
@@ -411,8 +446,24 @@ export default function AslDetailPage() {
                     >
                       Remove
                     </button>
+                    {mismatch ? (
+                      <div className="col-span-4 border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                        Material Master: 1 {row.uom_code} = {mismatch.master} {record.base_uom_code}. This row has {mismatch.entered}.
+                        {untouched ? null : (
+                          <label className="ml-3 inline-flex items-center gap-1 font-semibold">
+                            <input
+                              type="checkbox"
+                              checked={row.confirmed === true}
+                              onChange={(event) => updateUomRow(row.key, "confirmed", event.target.checked)}
+                            />
+                            Yes, this vendor's pack is different
+                          </label>
+                        )}
+                      </div>
+                    ) : null}
                   </div>
-                ))}
+                  );
+                })}
                 <button
                   type="button"
                   onClick={() => setUomRows((rows) => [...rows, makeUomRow()])}

@@ -170,7 +170,7 @@ const minDipText = (d) => {
 /** Owner 2026-10-30: the same need through the other route (import <-> local): ETD / Port / Plant, only what can still connect from today. */
 const alternativesText = (list) => (Array.isArray(list) ? list : [])
   .map((a) => `${a.route === "IMPORT" ? "IMPORT" : "LOCAL"} · ${a.material} · ${a.vendor}: ETD ${a.etd}${a.port ? ` · Port ${a.port}` : ""} · Plant ${a.plant}${a.moq ? ` · MOQ ${new Intl.NumberFormat("en-IN").format(a.moq)}` : ""}`).join("\n");
-const PRED_HEAD = ["", "Import ETD / Dispatch date", "LCL-ETD / Port ETA", "Date", "Quantity to Dispatch", "Family Max Days", "Family Min Days", "Material", "Supplier", "PO by", "UoM", "Cover that triggered the order (d)", "Item's own Min it was compared with (d)", "Triggered by", "Min / Critical status", "", "", "", "Other route (import ↔ local): only options that can still connect if ordered from today"];
+const PRED_HEAD = ["", "Import ETD / Dispatch date", "LCL-ETD / Port ETA", "Date", "Quantity to Dispatch", "Pro-rata (that date)", "Family Max Days", "Family Min Days", "Material", "Supplier", "PO by", "UoM", "Cover that triggered the order (d)", "Item's own Min it was compared with (d)", "Triggered by", "Min / Critical status", "", "", "", "Other route (import ↔ local): only options that can still connect if ordered from today"];
 
 /**
  * Days of cover. When the stock outlasts the PO21 plan the engine sends no day count but an estimate at the plan's average daily use:
@@ -196,21 +196,12 @@ function bestColumns(r) {
 // Group tabs (owner 2026-11-04): one lean block per family — orders at a glance, the pool diary, level by level, and the day-by-day table folded.
 // Every fact appears once; the long engine wording and the day-by-day table are folded (click [+] at the left edge), nothing is dropped.
 // ─────────────────────────────────────────────────────────────────────────────
-const L_BLUE = "FFDCE6F1";
-const L_GREY = "FFF2F2F2";
-const L_AMBER = "FFFFF2CC";
-const L_GREEN = "FFE2EFDA";
-const L_DGREY = "FFD9D9D9";
-const LEAN_WIDTHS = [22, 40, 14, 16, 13, 13, 20, 22, 24, 18, 60];
-const LEAN_COLS = LEAN_WIDTHS.length;
-function fill(cell, argb) { cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb } }; }
 // Whole numbers from 100 up; below that up to 3 decimals, so a family kept in MT never shows 0.167 MT/day as "0".
 const qty = (n) => {
   if (n === null || n === undefined || !Number.isFinite(Number(n))) return "—";
   const v = Number(n);
   return Math.abs(v) >= 100 ? Math.round(v).toLocaleString("en-US") : Number(v.toFixed(3)).toLocaleString("en-US", { maximumFractionDigits: 3 });
 };
-const estLines = (text, width) => (text === null || text === undefined ? 1 : String(text).split("\n").reduce((sum, l) => sum + Math.max(1, Math.ceil(l.length / Math.max(1, width * 1.05))), 0));
 const matLines = (list) => {
   const items = (list ?? []).filter((x) => x.qty > 0.5);
   return items.length ? `${items.map((x) => `${x.material}: ${qty(x.qty)}`).join("\n")}\nTotal: ${qty(items.reduce((sum, x) => sum + x.qty, 0))}` : "—";
@@ -237,170 +228,103 @@ const recordedText = (rec, fallbackPlant, today = null) => {
 };
 /** The plan's as-of day (for "order-by already passed"): the first row of the family's day table. */
 
-function writeLeanFamily(sheet, b, company) {
-  const row = (vals, { bold = false, fillArgb = null, color = null, spans = {} } = {}) => {
-    const r = sheet.addRow(vals);
-    let maxLines = 1;
-    let col = 1;
-    while (col <= vals.length) {
-      const end = spans[col] ?? col;
-      const cell = r.getCell(col);
-      cell.alignment = { vertical: "top", wrapText: true };
-      cell.border = BORDER;
-      if (bold || color) cell.font = { bold, color: color ? { argb: color } : undefined };
-      if (fillArgb) for (let c = col; c <= end; c += 1) fill(r.getCell(c), fillArgb);
-      for (let c = col + 1; c <= end; c += 1) r.getCell(c).border = BORDER;
-      if (end > col) sheet.mergeCells(r.number, col, r.number, end);
-      const width = LEAN_WIDTHS.slice(col - 1, end).reduce((sum, w) => sum + w, 0);
-      maxLines = Math.max(maxLines, estLines(vals[col - 1], width));
-      col = end + 1;
-    }
-    if (maxLines > 1) r.height = 15 * maxLines;
-    return r;
-  };
-  const title = (text, { size = 11, fillArgb = null, bold = true, italic = false, color = null } = {}) => {
-    const r = sheet.addRow([text]);
-    const cell = r.getCell(1);
-    cell.font = { bold, italic, size, color: color ? { argb: color } : undefined };
-    cell.alignment = { vertical: "top", wrapText: true };
-    if (fillArgb) for (let c = 1; c <= LEAN_COLS; c += 1) fill(r.getCell(c), fillArgb);
-    sheet.mergeCells(r.number, 1, r.number, LEAN_COLS);
-    const lines = estLines(text, LEAN_WIDTHS.reduce((a, w) => a + w, 0));
-    if (lines > 1) r.height = 15 * lines;
-    return r;
-  };
+// Family tabs (owner 2026-11-18): the same day table and Prediction as the Stand-alone tabs and the old rolling-plan file (the engine's own Opening /
+// Pro-rata / Closing / Max Days / Min Days per date), preceded by ONE small table: what each level holds today.
+/**
+ * Owner 2026-12-03: stock a GRN has already put into QA is not counted by the plan, but it is never silent: every open QA lot with its QA /
+ * GRN / PO / CSN numbers, the quantity still in QA, since when, and the days of cover it adds if it passes; then the total.
+ */
+function writeQaLots(sheet, b) {
+  const lots = b.qa_lots ?? [];
+  if (!lots.length) return;
   const u = b.uom ?? "";
-  const todayIso = String(company?.calendar?.as_of ?? "").slice(0, 10) || null;
-  const wd = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? "—" : String(Math.floor(Number(v) + 1e-9)));
-  const policyOf = (sct) => `Min ${days(sct.target_days) ?? "—"} · Max ${days(sct.max_days) ?? "—"} · Critical ${days(sct.critical_days) ?? "—"}`;
-  const refName = (ref) => String(ref).replace(" (ORD)", " (not shipped)").replace(" (TRN)", " (in transit)"); // PO and CSN both (owner 2026-11-17)
-  const span = (list, opts = {}) => {
-    const vals = []; const spans = {};
-    let col = 1;
-    for (const [text, n = 1] of list) {
-      vals[col - 1] = text;
-      for (let k = 1; k < n; k += 1) vals[col - 1 + k] = "";
-      if (n > 1) spans[col] = col + n - 1;
-      col += n;
-    }
-    while (vals.length < LEAN_COLS) vals.push("");
-    return row(vals, { ...opts, spans });
-  };
+  const head = sheet.addRow(["IN QA — NOT COUNTED in the plan"]);
+  head.getCell(1).font = { bold: true, color: { argb: AMBER } };
+  styleHeader(sheet.addRow(["QA no.", "GRN", "PO", "CSN", "Material", `Qty (${u})`, "In QA", "If it passes"]));
+  for (const l of lots) {
+    const row = sheet.addRow([l.qa_number, `${l.grn_number ?? "—"}${l.grn_date ? ` (${l.grn_date})` : ""}`, l.po_number ?? "—", l.csn_number ?? "—", l.material, `${qty(l.qty)} ${l.uom ?? u}`.trim(),
+      l.in_qa_since ? `since ${l.in_qa_since}${l.age_days !== null && l.age_days !== undefined ? ` (${l.age_days} d)` : ""}` : "—", l.days_added !== null && l.days_added !== undefined ? `+${days(l.days_added)} d` : "—"]);
+    row.eachCell((cell) => { cell.border = BORDER; });
+  }
+  const total = lots.reduce((sum, l) => sum + Number(l.qty || 0), 0);
+  const note = sheet.addRow([`${qty(total)} ${u} in QA. ${b.qa_extra_days !== null && b.qa_extra_days !== undefined ? `If it all passes, the cover grows by about ${days(b.qa_extra_days)} d.` : "Cover effect not shown: no planned use."}${b.first_shortage_day ? ` The shortage from ${b.first_shortage_day} may be a QA delay, not a missing order: chase QA before ordering.` : ""}`]);
+  note.getCell(1).font = { bold: true };
+}
 
-  // ── header: family, what runs out, self-check (owner 2026-11-18: nothing else — no "how to read", no refill method)
-  title(`${companyLabel(company)} — ${b.title} (family: ${b.members.join(", ")})`, { size: 13, fillArgb: TITLE_FILL });
-  const alarm = Boolean(b.first_shortage_day || (b.gaps ?? []).length);
-  const facts = [`Unit ${u || "—"}`, b.first_shortage_day ? `RUNS OUT ${b.first_shortage_day}${(b.qa_stock ?? []).length ? ` (but ${qty(b.qa_stock.reduce((sum, x) => sum + x.qty, 0))} ${u} is still in QA)` : ""}` : "", (b.gaps ?? []).length ? `ENGINE CANNOT PLAN — ${b.gaps.join("; ")}` : ""].filter(Boolean).join(" · ");
-  title(facts, { bold: alarm, color: alarm ? RED : null });
-  if ((b.self_check ?? []).length) title(`SELF-CHECK FAILED (${b.self_check.length}): ${b.self_check.slice(0, 3).join(" · ")}`, { bold: true, color: RED });
-  sheet.addRow([]);
-
+function writeFamilyToday(sheet, b) {
+  const u = b.uom ?? "";
   const sections = b.level_sections ?? [];
-
-  // ── 1. TODAY — what each level holds
-  title("1. TODAY — what each level holds", { size: 12, fillArgb: L_BLUE });
-  span([["Level (narrow first)", 2], ["Min · Max · Critical (days)", 2], ["Stock"], [`Use / day (${u})`], ["Cover today (days)"], ["Note", 4]], { bold: true, fillArgb: L_GREY });
+  if (!sections.length && !(b.qa_stock ?? []).length && !(b.excess_after ?? []).length) return;
+  const cap = sheet.addRow(["Today — what each level holds"]);
+  cap.getCell(1).font = { bold: true };
+  styleHeader(sheet.addRow(["Level (narrow first)", "Min · Max · Critical (days)", "Held by this level", `Use / day today (${u})`, "Cover today (days, follows the monthly plan)", "Note"]));
   for (const sct of sections) {
     const todayRow = (sct.rows ?? []).find((r) => r.kind === "Stock today");
     const low = sct.today_cover !== null && sct.today_cover !== undefined && sct.target_days !== null && sct.target_days !== undefined && Number(sct.today_cover) < Number(sct.target_days);
-    const out = span([[`${sct.label}\n${(sct.members ?? []).join(" + ")}`, 2], [policyOf(sct), 2], [qty(todayRow?.lot_qty)], [qty(todayRow?.prorata_b)], [wd(sct.today_cover)], [low ? belowMinToday(sct).trim() : "", 4]]);
-    if (low) { out.getCell(7).font = { bold: true, color: { argb: RED } }; out.getCell(8).font = { color: { argb: RED } }; }
+    const row = sheet.addRow([`${sct.label}\n${(sct.members ?? []).join(" + ")}`, `Min ${days(sct.target_days) ?? "—"} · Max ${days(sct.max_days) ?? "—"} · Critical ${days(sct.critical_days) ?? "—"}`,
+      qty(sct.reserve_now ?? todayRow?.lot_qty), qty(todayRow?.prorata_b), days(sct.today_cover) ?? "—", low ? belowMinToday(sct).trim() : ""]);
+    row.eachCell((cell) => { cell.border = BORDER; cell.alignment = { vertical: "top", wrapText: true }; });
+    if (low) { row.getCell(5).font = { bold: true, color: { argb: RED } }; row.getCell(6).font = { color: { argb: RED } }; }
   }
-  span([["EXCESS POOL\n(no level needs it yet)", 2], [matLines(b.excess_after), 2], ["", 7]], { bold: true, fillArgb: L_GREEN });
-  if ((b.qa_stock ?? []).length) {
+  const pool = sheet.addRow(["EXCESS POOL (no level needs it yet)", "", matLines(b.excess_after)]);
+  pool.eachCell((cell) => { cell.border = BORDER; cell.alignment = { vertical: "top", wrapText: true }; cell.font = { bold: true }; });
+  if ((b.qa_lots ?? []).length) writeQaLots(sheet, b);
+  else if ((b.qa_stock ?? []).length) {
     const qaTotal = b.qa_stock.reduce((sum, x) => sum + x.qty, 0);
-    span([["IN QA today\n(not counted)", 2], [matLines(b.qa_stock), 2], [b.qa_extra_days !== null && b.qa_extra_days !== undefined ? `If all ${qty(qaTotal)} ${u} passes QA, the family's cover grows by about ${wd(b.qa_extra_days)} d.${b.first_shortage_day ? ` The shortage from ${b.first_shortage_day} may be a QA delay, not a missing order: chase QA before ordering.` : ""}` : "Cover effect not shown: no planned use.", 7]], { fillArgb: L_AMBER });
+    const qa = sheet.addRow(["IN QA today (not counted)", "", matLines(b.qa_stock), "", "", b.qa_extra_days !== null && b.qa_extra_days !== undefined ? `If all ${qty(qaTotal)} ${u} passes QA, the family's cover grows by about ${days(b.qa_extra_days)} d.${b.first_shortage_day ? ` The shortage from ${b.first_shortage_day} may be a QA delay, not a missing order: chase QA before ordering.` : ""}` : "Cover effect not shown: no planned use."]);
+    qa.eachCell((cell) => { cell.border = BORDER; cell.alignment = { vertical: "top", wrapText: true }; });
   }
-  sheet.addRow([]);
-
-  // One plain, short reason per order and level (owner 2026-11-18: no "if it is late" wording).
-  const whyText = (r, sct) => {
-    const rec = r.existing_eta ? day(r.existing_eta) : null;
-    const eng = r.engine_eta ? day(r.engine_eta) : null;
-    const target = days(sct.target_days);
-    if (!eng) return "Not needed: this level stays above its Min without it.";
-    if (!rec) return `Must land by ${eng}.`;
-    if (eng === rec) return `On time. Cover after it lands: ${wd(r.min_a)} d (Min ${target ?? "—"}).`;
-    if (eng < rec) return `Must land by ${eng}: on ${rec} this level is at ${wd(r.min_a)} d, below Min ${target ?? "—"}.`;
-    return `Can wait until ${eng}: cover is then ${wd(r.min_b)} d (Min ${target ?? "—"}).`;
-  };
-  const coverPair = (before, after) => `${wd(before)} → ${wd(after)}`;
-  const belowMin = (value, sct) => value !== null && value !== undefined && sct.target_days !== null && sct.target_days !== undefined && Number(value) < Number(sct.target_days);
-  const engineText = (r) => {
-    const en = r.engine_eta ?? "";
-    if (!en) return "Not needed";
-    return r.etd ? `ETD ${day(r.etd)}\nPort ${day(r.port) || "—"}\nPlant ${day(en)}` : day(en);
-  };
-
-  // ── 2. LEVEL BY LEVEL — every order on its Tracker date with the Suggested date beside it
-  title("2. LEVEL BY LEVEL — every order on its Tracker date (CSN Tracker: ATD / ATA when they exist, else ETD / ETA), the Suggested date beside it", { size: 12, fillArgb: L_BLUE });
-  for (const sct of sections) {
-    title(`${sct.label} — ${policyOf(sct)} · ${(sct.members ?? []).join(" + ")}`, { size: 11, fillArgb: L_GREY });
-    row(["Tracker date", "Order", "Lot qty", "Taken by this level", "Cover before (d)", "Cover after (d)", "Excess after (this level's items)", "Suggested date", "Suggested: cover before → after (d)", "Suggested: excess after", "Why this date"], { bold: true, fillArgb: L_GREY });
-    const today = (sct.rows ?? []).find((r) => r.kind === "Stock today");
-    if (today) row([day(todayIso), `Today's stock\n${(sct.members ?? []).join(" + ")}`, qty(today.lot_qty), qty(today.to_level), "", wd(today.min_a), qty(today.excess), "", "", "", ""]);
-    const existing = (sct.rows ?? []).filter((r) => r.kind === "Existing order")
-      .sort((x, y) => String(x.existing_eta ?? x.engine_eta ?? "").localeCompare(String(y.existing_eta ?? y.engine_eta ?? "")) || String(x.engine_eta ?? "").localeCompare(String(y.engine_eta ?? "")));
-    for (const r of existing) {
-      const out = row([recordedText(r.rec, r.existing_eta, todayIso), `${r.material}\n${refName(r.ref)}\n${r.supplier ?? ""} · ${STATUS_LABEL[r.status] ?? r.status ?? ""}`, qty(r.lot_qty), qty(r.to_level),
-        wd(r.min_a_before), wd(r.min_a), qty(r.excess_a), engineText(r), coverPair(r.min_b_before, r.min_b), qty(r.excess), [whyText(r, sct), r.action, r.arr_note].filter(Boolean).join("\n")]);
-      if (r.engine_eta && r.existing_eta && r.engine_eta !== r.existing_eta) fill(out.getCell(8), L_AMBER);
-      if (belowMin(r.min_a_before, sct)) out.getCell(5).font = { bold: true, color: { argb: RED } };
-      if (belowMin(r.min_b_before, sct)) out.getCell(9).font = { bold: true, color: { argb: RED } };
-    }
-    const projections = (sct.rows ?? []).filter((r) => r.kind === "Projection")
-      .sort((x, y) => String(x.existing_eta ?? x.engine_eta ?? "").localeCompare(String(y.existing_eta ?? y.engine_eta ?? "")));
-    for (const r of projections) {
-      const out = row([r.existing_eta ? day(r.existing_eta) : "—", `NEW (engine)\n${r.material}\nOrder by ${day(r.po_by) || "—"} · ${r.supplier ?? "—"}`, qty(r.lot_qty), qty(r.to_level),
-        wd(r.min_a_before), wd(r.min_a), qty(r.excess_a), engineText(r), coverPair(r.min_b_before, r.min_b), qty(r.excess), [r.why, r.action].filter(Boolean).join("\n")], { fillArgb: L_AMBER });
-      if (belowMin(r.min_a_before, sct)) out.getCell(5).font = { bold: true, color: { argb: RED } };
-      if (belowMin(r.min_b_before, sct)) out.getCell(9).font = { bold: true, color: { argb: RED } };
-    }
-    sheet.addRow([]);
-  }
-
-  // ── 3. NEW ORDERS THE ENGINE ADDS — after the last recorded order, with the other route
-  title("3. NEW ORDERS THE ENGINE ADDS — after the last order in the CSN Tracker, with the other route", { size: 12, fillArgb: L_BLUE });
-  span([["New order", 2], ["Qty · vendor · split over levels", 2], ["Route used (ETD → Port → Plant)", 3], ["Tracker date"], ["Suggested date"], ["Other route (can it still connect?)", 2]], { bold: true, fillArgb: L_GREY });
-  const projectionRows = b.projection_total ?? [];
-  if (!projectionRows.length) span([["The engine adds no new order for this family.", LEAN_COLS]]);
-  for (const p of projectionRows) {
-    const route = p.etd ? `ETD ${day(p.etd)} → Port ${day(p.port) || "—"} → Plant ${day(p.engine_eta ?? p.recorded_eta)}` : `Plant ${day(p.engine_eta ?? p.recorded_eta) || "—"}`;
-    const split = (p.parts ?? []).map((x) => `${x.level}: ${qty(x.qty)}`).join("\n");
-    span([[`${p.material}\nOrder by ${day(p.po_by) || "—"}`, 2], [[`${qty(p.qty)} ${u}`.trim(), p.supplier ?? "—", split].filter(Boolean).join("\n"), 2], [route, 3], [p.recorded_eta ? day(p.recorded_eta) : "—"], [p.engine_eta ? day(p.engine_eta) : "Not needed"], [p.alternatives || "—", 2]], { fillArgb: !p.engine_eta ? L_DGREY : null });
-  }
-  sheet.addRow([]);
   sheet.addRow([]);
 }
 
 /** A suggested lot lands on this day but is never counted in the numbers beside it (owner 2026-11-12): list it in the PO / CSN column. */
-const hasQty = (v) => v !== null && v !== undefined && Number(v) > 0;
-// Inside the recorded orders a lot is only a suggestion (not counted); after them the engine's lot is counted (owner 2026-11-16).
-const suggestedText = (r) => [
-  ...(hasQty(r.suggested_lot) ? ["NEW lot (suggested, not counted)"] : []),
-  ...(hasQty(r.new_lot) ? ["NEW lot (counted in projection)"] : []),
-];
-const suggestedQty = (r, uom) => [
-  ...(hasQty(r.suggested_lot) ? [`${qty(r.suggested_lot)} ${uom ?? ""}`.trim()] : []),
-  ...(hasQty(r.new_lot) ? [`${qty(r.new_lot)} ${uom ?? ""}`.trim()] : []),
-];
+/** The engine's Suggested-date columns; a stand-alone row also says how far below Min it is on the Tracker date (Min Days = the cover before landing). */
+function belowMinWhy(b, r, sections) {
+  const cols = bestColumns(r);
+  if (!sections && (r.references ?? []).length && b.target_days !== null && b.target_days !== undefined && r.min_days !== null && r.min_days !== undefined && Number(r.min_days) < Number(b.target_days)) {
+    const target = Math.floor(Number(b.target_days) + 1e-9);
+    const floor = Math.floor(Number(r.min_days) + 1e-9);
+    cols[4] = [cols[4], `On the Tracker date the cover before landing is ${floor} d: below Min ${target} by ${target - floor} d.`].filter(Boolean).join("\n");
+  }
+  return cols;
+}
+// Family tabs, last two columns (owner 2026-11-18): for every stock / CSN / projection row, each level's Min → Max (cover before → after landing) on the
+// Tracker date and on the Suggested date, and the excess left in each level. All numbers are the engine's own; nothing is estimated here.
+const LEVEL_HEAD = ["Level Min → Max   (Tracker date | Suggested date)", "Excess by level   (Tracker | Suggested)"];
+const levelDays = (v, beyond, u = "") => (v !== null && v !== undefined ? String(Math.floor(Number(v) + 1e-9)) : beyond ? `${beyond.days} d to plan end + ${qty(beyond.left)} ${u} spare`.replace("  ", " ") : "—");
+const belowMinNote = (before, sct) => {
+  if (before === null || before === undefined || sct.target_days === null || sct.target_days === undefined) return "";
+  const gap = Math.floor(Number(sct.target_days) + 1e-9) - Math.floor(Number(before) + 1e-9);
+  return gap > 0 ? `  ⚠ below Min ${Math.floor(Number(sct.target_days) + 1e-9)} by ${gap} d` : "";
+};
+function levelColumns(b, match, isToday = false) {
+  const minMax = []; const excess = [];
+  for (const sct of b.level_sections ?? []) {
+    const rows = (sct.rows ?? []).filter((r) => (isToday ? r.kind === "Stock today" : match(r)));
+    if (!rows.length) continue;
+    for (const r of rows) {
+      const mm = isToday
+        ? `${sct.label}: ${levelDays(sct.today_cover)} d cover today`
+        : `${sct.label}: ${levelDays(r.min_a_before, r.min_a_before_x, b.uom ?? "")} → ${levelDays(r.max_a, r.max_a_x, b.uom ?? "")}${belowMinNote(r.min_a_before, sct)}  |  ${levelDays(r.min_b_before, r.min_b_before_x, b.uom ?? "")} → ${levelDays(r.max_b, r.max_b_x, b.uom ?? "")}${belowMinNote(r.min_b_before, sct)}`;
+      const ex = isToday ? `${sct.label}: ${qty(r.excess)}` : `${sct.label}: ${qty(r.excess_a)}  |  ${qty(r.excess)}`;
+      if (!minMax.includes(mm)) minMax.push(mm);
+      if (!excess.includes(ex)) excess.push(ex);
+    }
+  }
+  return [minMax.join("\n"), excess.join("\n")];
+}
+
 function writeBlocks(sheet, companies, kind, { filter = () => true, sections = false, emptyText } = {}) {
   const list = companies.flatMap((c) => (c.blocks ?? []).filter((b) => b.kind === kind && filter(b)).map((b) => ({ ...b, company: c })))
     .sort((a, b) => a.title.localeCompare(b.title) || companyLabel(a.company).localeCompare(companyLabel(b.company)));
   if (list.length === 0) { sheet.addRow([emptyText ?? `No ${kind} item with use, arrival or order in the horizon.`]); return; }
-  if (sections) {
-    sheet.properties.outlineProperties = { summaryBelow: false };
-    for (const b of list) writeLeanFamily(sheet, b, b.company);
-    widths(sheet, LEAN_WIDTHS);
-    return;
-  }
   for (const b of list) {
     const title = sheet.addRow([`${companyLabel(b.company)} — ${b.title}${b.is_family ? ` (family: ${b.members.join(", ")})` : ""}`]);
     title.getCell(1).font = { bold: true };
     title.getCell(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: TITLE_FILL } };
     // A family has one Target / Critical per member: show each, not just the first member's pair.
     const policyFacts = b.is_family && (b.members_policy ?? []).length ? `Target / Critical — ${b.members_policy.join(" · ")}` : null;
-    const facts = [`Unit ${b.uom ?? "—"}`, ...(policyFacts ? [policyFacts] : [`Target ${b.target_days ?? "—"} d`, `Critical ${b.critical_days ?? "—"} d`]), b.first_shortage_day ? `RUNS OUT ${b.first_shortage_day}` : "",
+    const facts = [`Unit ${b.uom ?? "—"}`, ...(policyFacts ? [policyFacts] : [`Target ${b.target_days ?? "—"} d`, `Critical ${b.critical_days ?? "—"} d`]), b.first_shortage_day ? `RUNS OUT ${b.first_shortage_day}${(b.qa_stock ?? []).length ? ` (but ${qty(b.qa_stock.reduce((sum, x) => sum + x.qty, 0))} ${b.uom ?? ""} is still in QA)` : ""}` : "",
       (b.gaps ?? []).length ? `ENGINE CANNOT PLAN — ${b.gaps.join("; ")}` : ""].filter(Boolean).join(" · ");
     const factRow = sheet.addRow([facts]);
     if (b.is_family && (b.members_stock ?? []).length) {
@@ -413,6 +337,7 @@ function writeBlocks(sheet, companies, kind, { filter = () => true, sections = f
       const failed = sheet.addRow([`SELF-CHECK FAILED (${b.self_check.length}): ${b.self_check.slice(0, 3).join(" · ")}`]);
       failed.getCell(1).font = { bold: true, color: { argb: RED } };
     }
+    if (!b.is_family) writeQaLots(sheet, b);
     // Owner 2026-11-17: a stand-alone item already below its Min today says so (same wording as a family level) and names the shipment on the road.
     if (!b.is_family) {
       const first = (b.rows ?? [])[0];
@@ -426,39 +351,68 @@ function writeBlocks(sheet, companies, kind, { filter = () => true, sections = f
       const tn = sheet.addRow([b.together_note]);
       tn.getCell(1).font = { italic: true, bold: true };
     }
-    styleHeader(sheet.addRow(BLOCK_HEAD));
-    for (const r of b.rows) {
+    if (sections) writeFamilyToday(sheet, b);
+    styleHeader(sheet.addRow(sections ? [...BLOCK_HEAD, ...LEVEL_HEAD] : BLOCK_HEAD));
+    const asOfDay = (b.rows ?? [])[0]?.day ?? "";
+    // Owner 2026-11-18: the stock / CSN table holds stock and CSNs only. No new lot (suggested or projected) is put in it: the day table stops at the last
+    // recorded order, and new orders live in their own Projection table below.
+    let lastRecordedIndex = 0;
+    (b.rows ?? []).forEach((r, index) => { if ((r.references ?? []).length > 0) lastRecordedIndex = index; });
+    const dayRows = (b.rows ?? []).filter((r, index) => index <= lastRecordedIndex && (index === 0 || (r.references ?? []).length > 0 || (r.dispatch !== null && r.dispatch !== undefined && Number(r.dispatch) !== 0)));
+    for (const r of dayRows) {
       const row = sheet.addRow([
         day(r.day), num(r.opening), num(r.arrivals) || null, num(r.dispatch), num(r.use), num(r.closing), num(r.excess), coverCell(r.max_days, r.max_days_est, r.closing, b.plan_end), num(r.min_stock), coverCell(r.min_days, r.min_days_est, r.min_stock, b.plan_end),
-        [...r.references, ...suggestedText(r, b.uom)].join("\n"), [...r.qtys, ...suggestedQty(r, b.uom)].join("\n"), [...r.suppliers, ...suggestedText(r, b.uom).map(() => "—")].join("\n"),
-        [...r.statuses.map((s) => STATUS_LABEL[s] ?? s), ...suggestedText(r, b.uom).map(() => "Suggested")].join("\n"),
-        ...bestColumns(r),
+        r.references.join("\n"), r.qtys.join("\n"), r.suppliers.join("\n"),
+        r.statuses.map((s) => STATUS_LABEL[s] ?? s).join("\n"),
+        ...belowMinWhy(b, r, sections),
         (r.rec_cells ?? []).map((rec) => recordedText(rec, null)).filter((t) => t !== "—").join("\n"),
+        ...(sections ? levelColumns(b, (x) => x.kind === "Existing order" && x.existing_eta && (String(x.existing_eta).slice(0, 10) === r.day || (String(x.existing_eta).slice(0, 10) < asOfDay && r.day === asOfDay)), r.day === asOfDay && !(r.references ?? []).length) : []),
       ]);
       row.eachCell((cell, i) => { cell.border = BORDER; if (i >= 2 && i <= 10) cell.numFmt = NUM; cell.alignment = { vertical: "top", wrapText: i >= 11 }; });
       if (r.closing < 0) row.getCell(6).font = { bold: true, color: { argb: RED } };
       if (b.critical_days !== null && r.min_days !== null && r.min_days < b.critical_days) row.getCell(10).font = { bold: true, color: { argb: RED } };
       else if (b.target_days !== null && r.min_days !== null && r.min_days < b.target_days) row.getCell(10).font = { bold: true, color: { argb: AMBER } };
     }
-    if (b.prediction.length) {
-      const p = sheet.addRow(["Prediction"]);
-      p.getCell(1).font = { bold: true, italic: true };
-      styleHeader(sheet.addRow(PRED_HEAD));
-      for (const x of b.prediction) {
-        const row = sheet.addRow([
-          x.source === "YOU" ? "Planner" : "Suggested", day(x.import_etd), day(x.port_eta), day(x.date), num(x.qty), coverCell(x.max_days, x.max_days_est, 0, b.plan_end), coverCell(x.min_days, x.min_days_est, 0, b.plan_end), x.material, x.supplier ?? "", day(x.po_by),
-          x.uom ?? "", days(x.trigger_cover_days), days(x.trigger_min_days), triggeredBy(x), [minGapText(x.min_gap), minDipText(x.min_dip)].filter(Boolean).join("\n"), "", "", "", alternativesText(x.alternatives),
-        ]);
-        row.eachCell((cell, i) => { cell.border = BORDER; if (i >= 5 && i <= 7) cell.numFmt = NUM; });
-        row.getCell(14).alignment = { wrapText: true, vertical: "top" };
-        row.getCell(15).alignment = { wrapText: true, vertical: "top" };
-        row.getCell(19).alignment = { wrapText: true, vertical: "top" };
+    // Owner 2026-11-18: the existing Prediction table is the projection table (not mixed into the stock / CSN table). It shows the next new orders IF the
+    // not-yet-shipped orders move to their Suggested dates. The engine gives no single family Max / Min for that plan, so those two columns show each level's
+    // Min → Max and excess instead (never blank). Trigger columns come from the same lot in the Tracker-date plan when it exists there.
+    const suggestedLots = Array.isArray(b.projection_total) ? b.projection_total.filter((p) => p.engine_eta).sort((x, y) => String(x.engine_eta).localeCompare(String(y.engine_eta))) : null;
+    if (suggestedLots ? suggestedLots.length : b.prediction.length) {
+      const cap = sheet.addRow([suggestedLots ? "Prediction — the next new orders if the orders move to their Suggested dates" : "Prediction"]);
+      cap.getCell(1).font = { bold: true, italic: true };
+      const head = [...PRED_HEAD];
+      if (suggestedLots) head.push("Family worst Min (Suggested date)");
+      if (suggestedLots) { head[6] = "Level Min → Max (Suggested date)"; head[7] = "Excess by level (Suggested)"; }
+      styleHeader(sheet.addRow(head));
+      const shown = suggestedLots ?? b.prediction;
+      for (const x of shown) {
+        let cells;
+        if (suggestedLots) {
+          const same = (b.prediction ?? []).find((y) => y.material === x.material && day(y.date) === day(x.recorded_eta));
+          let worst = null;
+          const minMax = []; const excess = [];
+          for (const sct of b.level_sections ?? []) {
+            for (const r of (sct.rows ?? []).filter((q) => q.kind === "Projection" && q.material === x.material && String(q.engine_eta ?? "").slice(0, 10) === String(x.engine_eta).slice(0, 10))) {
+              minMax.push(`${sct.label}: ${levelDays(r.min_b_before, r.min_b_before_x, b.uom ?? "")} → ${levelDays(r.max_b, r.max_b_x, b.uom ?? "")}${belowMinNote(r.min_b_before, sct)}`);
+              excess.push(`${sct.label}: ${qty(r.excess)}`);
+              if (r.min_b_before !== null && r.min_b_before !== undefined && (worst === null || Number(r.min_b_before) < worst.value)) worst = { value: Number(r.min_b_before), label: sct.label };
+            }
+          }
+          cells = ["Suggested", day(x.etd), day(x.port), day(x.engine_eta), num(x.qty), num(x.prorata), [...new Set(minMax)].join("\n") || "—", [...new Set(excess)].join("\n") || "—", x.material, x.supplier ?? "", day(x.po_by),
+            same?.uom ?? b.uom ?? "", same ? days(same.trigger_cover_days) : "", same ? days(same.trigger_min_days) : "", same ? triggeredBy(same) : "", same ? [minGapText(same.min_gap), minDipText(same.min_dip)].filter(Boolean).join("\n") : "", "", "", "", x.alternatives || "—", worst ? `${Math.floor(worst.value + 1e-9)} d (${worst.label})` : "—"];
+        } else {
+          cells = [x.source === "YOU" ? "Planner" : "Suggested", day(x.import_etd), day(x.port_eta), day(x.date), num(x.qty), num(x.prorata), coverCell(x.max_days, x.max_days_est, 0, b.plan_end), coverCell(x.min_days, x.min_days_est, 0, b.plan_end), x.material, x.supplier ?? "", day(x.po_by),
+            x.uom ?? "", days(x.trigger_cover_days), days(x.trigger_min_days), triggeredBy(x), [minGapText(x.min_gap), minDipText(x.min_dip)].filter(Boolean).join("\n"), "", "", "", alternativesText(x.alternatives)];
+        }
+        const row = sheet.addRow(cells);
+        row.eachCell((cell, i) => { cell.border = BORDER; if (i === 5 || i === 6 || (!suggestedLots && (i === 7 || i === 8))) cell.numFmt = NUM; });
+        for (const c of suggestedLots ? [7, 8, 15, 16, 20, 21] : [15, 16, 20]) row.getCell(c).alignment = { wrapText: true, vertical: "top" };
       }
     }
     sheet.addRow([]);
     sheet.addRow([]);
   }
-  widths(sheet, [16, 26, 24, 18, 13, 13, 38, 13, 13, 13, 42, 42, 13, 9, 10, 10, 10, 10, 14, 14, 44, 40]);
+  widths(sheet, sections ? [16, 26, 24, 18, 13, 13, 38, 13, 13, 13, 42, 42, 13, 9, 10, 10, 10, 10, 14, 26, 56, 34] : [16, 26, 24, 18, 13, 13, 38, 13, 13, 13, 42, 42, 13, 9, 10, 10, 10, 10, 14, 14, 44, 40]);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -581,4 +535,18 @@ export function buildRollingPlanWorkbook({ companies, asOf }) {
   widths(storeItems, [26, 11, 11, 40, 28, 24, 40, 14, 16, 18, 7, 80]);
 
   return wb;
+}
+
+export async function downloadRollingPlanWorkbook({ companies, asOf, fileName }) {
+  const wb = buildRollingPlanWorkbook({ companies, asOf });
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }

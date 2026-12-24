@@ -9,6 +9,7 @@
  */
 
 import type { ContextResolution } from "../../_pipeline/context.ts";
+import { DISPATCH_BACKLOG_GRACE_PERIOD_END } from "../../_shared/dispatchBacklogWindow.ts";
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { todayIsoInKolkata } from "../../_shared/dateUtils.ts";
 import { errorResponse, okResponse } from "../response.ts";
@@ -79,9 +80,19 @@ function addDaysIso(isoDate: string, days: number): string | null {
   return normalized === isoDate || days !== 0 ? normalized : null;
 }
 
+// Pending November arrivals (business owner, 2026-12-23): until the backlog
+// cut-off, GE dates open from 1 Nov; after it, the usual 20 days.
+const GE_BACKLOG_OPEN_FROM = "2026-11-01";
+
+function geDateMinimum(today: string): string | null {
+  const rolling = addDaysIso(today, -20);
+  if (!rolling || today > DISPATCH_BACKLOG_GRACE_PERIOD_END) return rolling;
+  return rolling < GE_BACKLOG_OPEN_FROM ? rolling : GE_BACKLOG_OPEN_FROM;
+}
+
 function isAllowedGeDate(geDate: string): boolean {
   const today = todayIsoDate();
-  const minimum = addDaysIso(today, -20);
+  const minimum = geDateMinimum(today);
   return Boolean(
     minimum
     && /^\d{4}-\d{2}-\d{2}$/.test(geDate)
@@ -736,7 +747,7 @@ export async function createGateEntryHandler(
       return procurementErrorResponse(req, ctx, "GE_CREATE_INVALID", 400, "Company, vehicle, gate staff, and lines are required.");
     }
     if (!isAllowedGeDate(geDate)) {
-      return procurementErrorResponse(req, ctx, "GE_DATE_OUT_OF_RANGE", 400, "GE date must be between today and the previous 20 calendar days.");
+      return procurementErrorResponse(req, ctx, "GE_DATE_OUT_OF_RANGE", 400, `GE date must be between ${geDateMinimum(todayIsoDate())} and today.`);
     }
     try {
       await assertCompanyScope(ctx, companyId);
@@ -1164,21 +1175,29 @@ export async function listGateEntriesHandler(
       const { data: lineAgg } = await serviceRoleClient
         .schema("erp_procurement")
         .from("gate_entry_line")
-        .select("gate_entry_id, ge_qty")
+        .select("gate_entry_id, ge_qty, rst_number, bulk_lr_number")
         .in("gate_entry_id", geIds);
 
-      const aggMap = new Map<string, { num_lines: number; total_qty: number }>();
+      const aggMap = new Map<string, { num_lines: number; total_qty: number; rst: Set<string>; lr: Set<string> }>();
       for (const line of (lineAgg ?? []) as JsonRecord[]) {
         const geid = String(line.gate_entry_id);
-        const existing = aggMap.get(geid) ?? { num_lines: 0, total_qty: 0 };
+        const existing = aggMap.get(geid) ?? { num_lines: 0, total_qty: 0, rst: new Set<string>(), lr: new Set<string>() };
         existing.num_lines += 1;
         existing.total_qty += Number(line.ge_qty ?? 0);
+        const rst = toTrimmedString(line.rst_number); if (rst) existing.rst.add(rst);
+        const lr = toTrimmedString(line.bulk_lr_number); if (lr) existing.lr.add(lr);
         aggMap.set(geid, existing);
       }
 
       items = rows.map((r) => {
-        const agg = aggMap.get(String((r as JsonRecord).id)) ?? { num_lines: 0, total_qty: 0 };
-        return { ...(r as JsonRecord), num_lines: agg.num_lines, total_qty: Number(agg.total_qty.toFixed(6)) };
+        const agg = aggMap.get(String((r as JsonRecord).id));
+        return {
+          ...(r as JsonRecord),
+          num_lines: agg?.num_lines ?? 0,
+          total_qty: Number((agg?.total_qty ?? 0).toFixed(6)),
+          rst_number: agg && agg.rst.size ? [...agg.rst].join(", ") : null,
+          lr_number: agg && agg.lr.size ? [...agg.lr].join(", ") : null,
+        };
       });
     }
 
@@ -1258,7 +1277,7 @@ export async function updateGateEntryHandler(
     const driverName = toTrimmedString(body.driver_name);
     const remarks = toTrimmedString(body.remarks);
     if (geDate && !isAllowedGeDate(geDate)) {
-      return procurementErrorResponse(req, ctx, "GE_DATE_OUT_OF_RANGE", 400, "GE date must be between today and the previous 20 calendar days.");
+      return procurementErrorResponse(req, ctx, "GE_DATE_OUT_OF_RANGE", 400, `GE date must be between ${geDateMinimum(todayIsoDate())} and today.`);
     }
     if (geDate) headerPatch.ge_date = geDate;
     if (vehicleNumber) headerPatch.vehicle_number = vehicleNumber;
@@ -2144,7 +2163,7 @@ export async function gateReportHandler(
       allLines = await fetchInChunks<JsonRecord>(geIds, (chunk) => serviceRoleClient
         .schema("erp_procurement")
         .from("gate_entry_line")
-        .select("id, gate_entry_id, line_number, material_id, ge_qty, uom_code, gross_weight, net_weight")
+        .select("id, gate_entry_id, line_number, po_id, sto_id, material_id, ge_qty, uom_code, gross_weight, net_weight, rst_number, bulk_lr_number")
         .in("gate_entry_id", chunk));
     } catch {
       return procurementErrorResponse(req, ctx, "GATE_REPORT_LINE_FAILED", 500, "Unable to fetch gate entry lines.");
@@ -2189,7 +2208,7 @@ export async function gateReportHandler(
     // source_gate_entry_line_id (gate_entry_line_id is NULL on the split
     // children), so both columns are read -- reading only gate_entry_line_id
     // dropped every split child (e.g. a Fine Sand truck carrying several invoices).
-    const GRN_SELECT = "id, gate_entry_line_id, source_gate_entry_line_id, grn_number, grn_date, vendor_id, invoice_number, status, received_qty";
+    const GRN_SELECT = "id, gate_entry_line_id, source_gate_entry_line_id, grn_number, grn_date, vendor_id, invoice_number, status, received_qty, lr_number";
     let grnDirect: JsonRecord[];
     let grnSplitChildren: JsonRecord[];
     try {
@@ -2223,23 +2242,33 @@ export async function gateReportHandler(
       return live.length > 0 ? live : all;
     };
 
-    // 6. Bulk resolve vendors / companies
+    // 6. Bulk resolve vendors / companies / PO + STO numbers
     const vendorIds = [...new Set(grnRows.map((g) => String(g.vendor_id ?? "")).filter(Boolean))];
     const companyIds = [...new Set(geList.map((g) => String(g.company_id ?? "")).filter(Boolean))];
+    const poIds = [...new Set(lines.map((l) => String(l.po_id ?? "")).filter(Boolean))];
+    const stoIds = [...new Set(lines.map((l) => String(l.sto_id ?? "")).filter(Boolean))];
     let vendors: JsonRecord[];
     let companies: JsonRecord[];
+    let poRows: JsonRecord[];
+    let stoRows: JsonRecord[];
     try {
-      [vendors, companies] = await Promise.all([
+      [vendors, companies, poRows, stoRows] = await Promise.all([
         fetchInChunks<JsonRecord>(vendorIds, (chunk) => serviceRoleClient.schema("erp_master").from("vendor_master")
           .select("id, vendor_code, vendor_name").in("id", chunk)),
         fetchInChunks<JsonRecord>(companyIds, (chunk) => serviceRoleClient.schema("erp_master").from("companies")
           .select("id, company_code, company_name").in("id", chunk)),
+        fetchInChunks<JsonRecord>(poIds, (chunk) => serviceRoleClient.schema("erp_procurement").from("purchase_order")
+          .select("id, po_number").in("id", chunk)),
+        fetchInChunks<JsonRecord>(stoIds, (chunk) => serviceRoleClient.schema("erp_procurement").from("stock_transfer_order")
+          .select("id, sto_number").in("id", chunk)),
       ]);
     } catch {
-      return procurementErrorResponse(req, ctx, "GATE_REPORT_MASTER_FAILED", 500, "Unable to fetch vendors / companies.");
+      return procurementErrorResponse(req, ctx, "GATE_REPORT_MASTER_FAILED", 500, "Unable to fetch vendors / companies / orders.");
     }
     const vendorMap = new Map(vendors.map((v) => [String(v.id), v]));
     const companyMap = new Map(companies.map((c) => [String(c.id), c]));
+    const poNumberMap = new Map(poRows.map((p) => [String(p.id), String(p.po_number ?? "")]));
+    const stoNumberMap = new Map(stoRows.map((o) => [String(o.id), String(o.sto_number ?? "")]));
 
     const items: JsonRecord[] = [];
     for (const line of lines) {
@@ -2269,6 +2298,8 @@ export async function gateReportHandler(
           ge_person_name: ge.person_name ?? null,
           vehicle_number: ge.vehicle_number ?? null,
           line_number: line.line_number,
+          // PO number; a plant-transfer (STO) line shows its STO number in the same column.
+          po_number: poNumberMap.get(String(line.po_id ?? "")) || stoNumberMap.get(String(line.sto_id ?? "")) || null,
           material_code: mat?.pace_code ?? null,
           material_name: mat?.material_name ?? null,
           material_type: mat?.material_type ?? null,
@@ -2276,6 +2307,9 @@ export async function gateReportHandler(
           uom_code: line.uom_code,
           gross_weight: line.gross_weight ?? null,
           net_weight: line.net_weight ?? null,
+          // Weighbridge RST of the line; LR from the line (bulk) or, failing that, the GRN's own LR.
+          rst_number: toTrimmedString(line.rst_number) || null,
+          lr_number: toTrimmedString(line.bulk_lr_number) || toTrimmedString(grn ? (grn as JsonRecord).lr_number : "") || null,
           vendor_code: vendor?.vendor_code ?? null,
           vendor_name: vendor?.vendor_name ?? null,
           grn_number: grn ? (grn as JsonRecord).grn_number : null,
