@@ -1155,13 +1155,14 @@ Deno.test("sheetDemandOwner: a PM group line's sheet demand goes to the Material
   ]]]);
   const materials = new Map<string, { status?: string | null }>([["NEW", { status: "ACTIVE" }], ["OLD", { status: "ACTIVE" }], ["OTHER", { status: "ACTIVE" }]]);
   const input = { groupMembers: members, materials };
-  const record = { kind: "PM" as const, group_id: "G", candidates: ["OLD", "OTHER", "NEW"] };
+  const record = { group_id: "G", candidates: ["OLD", "OTHER", "NEW"] };
   assert(sheetDemandOwner(record, input) === "NEW", "primary item owns the demand even though the Pack BOM names OLD");
   assert(sheetDemandOwner({ ...record, candidates: ["OLD", "OTHER"] }, input) === "OLD", "primary not a candidate of this line → Pack BOM item");
   assert(sheetDemandOwner(record, { groupMembers: new Map([["G", [{ material_id: "NEW", active: false, is_primary: true }]]]), materials }) === "OLD", "inactive membership primary is ignored");
   assert(sheetDemandOwner(record, { groupMembers: members, materials: new Map([["NEW", { status: "INACTIVE" }]]) }) === "OLD", "a closed primary item is ignored");
   assert(sheetDemandOwner({ ...record, group_id: null }, input) === "OLD", "no group → Pack BOM item");
-  assert(sheetDemandOwner({ ...record, kind: "RM" as never }, input) === "OLD", "RM keeps its own Use Primary rule");
+  assert(sheetDemandOwner({ ...record, use_primary: true }, input) === "NEW", "RM Use Primary = Yes follows the group Primary too");
+  assert(sheetDemandOwner({ ...record, use_primary: false }, input) === "OLD", "Use Primary = No is not moved");
   assert(sheetDemandOwner(record, { groupMembers: new Map(), materials }) === "OLD", "no primary set → Pack BOM item");
 });
 
@@ -1198,4 +1199,28 @@ Deno.test("PM group with a closed Pack BOM item: the Material Group Primary row 
   const noPrimary = build(false);
   assert(cm(noPrimary, "PM-OLD") > 0 && cm(noPrimary, "PM-NEW") === 0, "no Primary → Pack BOM item (unchanged behaviour)");
   assertEqual(cm(withPrimary, "PM-NEW"), cm(noPrimary, "PM-OLD"), "same demand, only the owner differs");
+});
+
+Deno.test("RM group, stroke item has no stock: Material Group Primary row carries the sheet demand; waterfall inputs (records) unchanged", () => {
+  const run = (primary: boolean) => {
+    const base = baseInput({
+      groupMembers: new Map([["G1", [{ material_id: "RM-B", active: true }, { material_id: "RM-C", active: true, is_primary: primary }]]]),
+    });
+    return buildRequirementRows({
+      ...base,
+      planLines: [line({ entry_id: "p1", plan_type: "FINAL", base_qty: 3000 })],
+      demandAt: null,
+      stockRows: [{ material_id: "RM-C", storage_location_id: "R1", stock_type_code: "UNRESTRICTED", qty: 100000 }],
+      reservations: [], applyReservations: true, consumptionByMaterial: new Map(), inboundEvents: [], policies: [], leadTimes: new Map(),
+      materialUniverse: ["RM-A", "RM-B", "RM-C", "PM-BAG"],
+    });
+  };
+  const cm = (o: ReturnType<typeof run>, id: string) => o.rows.find((r) => r.material_id === id)?.metrics.cm_req ?? 0;
+  const withPrimary = run(true);
+  const noPrimary = run(false);
+  assert(cm(withPrimary, "RM-C") === 1200 && cm(withPrimary, "RM-B") === 0, "Primary RM-C (has stock) carries the group demand");
+  assert(cm(noPrimary, "RM-B") === 1200 && cm(noPrimary, "RM-C") === 0, "no Primary → stroke item as before");
+  // Waterfall / planning read `records` (candidates, qty, day), never the sheet columns.
+  assertEqual(canonicalJson(withPrimary.records), canonicalJson(noPrimary.records), "records identical with or without Primary");
+  assertEqual(canonicalJson(withPrimary.groups), canonicalJson(noPrimary.groups), "group allocation unchanged");
 });

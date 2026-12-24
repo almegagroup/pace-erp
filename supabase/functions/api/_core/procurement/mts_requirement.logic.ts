@@ -2373,14 +2373,15 @@ export function rephaseCurrentMonthFixedDemand(
  * Owner 2026-12-24: who a PM group line's sheet demand (Req / Prorata / Net Req) belongs to.
  * The Material Group's Primary item when it is an active candidate of the line; otherwise the Pack BOM
  * line's own item (candidates[0], the previous rule). A closed Pack BOM item therefore never parks the
- * group's demand on a row with no stock. RM lines keep their own Use Primary rule. Display only:
+ * group's demand on a row with no stock. RM group lines (Use Primary = Yes) follow the same rule with the
+ * Stroke line's item as the fallback; Use Primary = No lines stay on the group row. Display only:
  * stock draw order, group shortage and the waterfall keep using `candidates` unchanged.
  */
 export function sheetDemandOwner(
-  record: Pick<DemandRecord, "kind" | "group_id" | "candidates">,
+  record: Pick<DemandRecord, "group_id" | "candidates"> & { use_primary?: boolean | null },
   input: { groupMembers: ReadonlyMap<string, readonly GroupMember[]>; materials: ReadonlyMap<string, { status?: string | null } | undefined> },
 ): string | undefined {
-  if (record.kind !== "PM" || !record.group_id) return record.candidates[0];
+  if (!record.group_id || record.use_primary === false) return record.candidates[0];
   const primary = (input.groupMembers.get(record.group_id) ?? []).find((member) =>
     member.is_primary === true && member.active && input.materials.get(member.material_id)?.status !== "INACTIVE" && record.candidates.includes(member.material_id));
   return primary?.material_id ?? record.candidates[0];
