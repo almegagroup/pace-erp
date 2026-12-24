@@ -307,6 +307,7 @@ function POCopy({ po, from, to, portsById }) {
         {isImport ? (
           <div className="terms">
             <p className="h">Import Detail</p>
+            {po?.incoterm ? <div className="row"><span className="lbl">Incoterm</span><span>{po.incoterm}</span></div> : null}
             <div className="row"><span className="lbl">Port</span><span>{portName || "--"}</span></div>
             {po?.import_trade_type === "VENDOR_CLEARED" ? null : <div className="row"><span className="lbl">Shipment</span><span>{SHIPMENT_MODE_LABELS[po?.shipment_mode] || po?.shipment_mode || "--"}</span></div>}
             <div className="row"><span className="lbl">Trade Type</span><span>{IMPORT_TRADE_TYPE_LABELS[po?.import_trade_type] || po?.import_trade_type || "--"}</span></div>
