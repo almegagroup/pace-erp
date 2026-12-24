@@ -12,6 +12,7 @@ import {
   displayUnitOf,
   effectiveProductionAssignments,
   groupCoveredBy,
+  sheetDemandOwner,
   addDays,
   allocateDemand,
   applyCompanyMaterialMapping,
@@ -1145,4 +1146,56 @@ Deno.test("same-day QA release: P321 moves stock QA -> Unrestricted today, nothi
     { material_id: "CF", storage_location_id: "R2", stock_type_code: "UNRESTRICTED", direction: "IN", qty: 400 },
   ]);
   assert(back.length === 0, "a leg and its exact reversal net to nothing");
+});
+
+Deno.test("sheetDemandOwner: a PM group line's sheet demand goes to the Material Group Primary, else the Pack BOM item", () => {
+  const members = new Map([["G", [
+    { material_id: "NEW", active: true, is_primary: true },
+    { material_id: "OTHER", active: true, is_primary: false },
+  ]]]);
+  const materials = new Map<string, { status?: string | null }>([["NEW", { status: "ACTIVE" }], ["OLD", { status: "ACTIVE" }], ["OTHER", { status: "ACTIVE" }]]);
+  const input = { groupMembers: members, materials };
+  const record = { kind: "PM" as const, group_id: "G", candidates: ["OLD", "OTHER", "NEW"] };
+  assert(sheetDemandOwner(record, input) === "NEW", "primary item owns the demand even though the Pack BOM names OLD");
+  assert(sheetDemandOwner({ ...record, candidates: ["OLD", "OTHER"] }, input) === "OLD", "primary not a candidate of this line → Pack BOM item");
+  assert(sheetDemandOwner(record, { groupMembers: new Map([["G", [{ material_id: "NEW", active: false, is_primary: true }]]]), materials }) === "OLD", "inactive membership primary is ignored");
+  assert(sheetDemandOwner(record, { groupMembers: members, materials: new Map([["NEW", { status: "INACTIVE" }]]) }) === "OLD", "a closed primary item is ignored");
+  assert(sheetDemandOwner({ ...record, group_id: null }, input) === "OLD", "no group → Pack BOM item");
+  assert(sheetDemandOwner({ ...record, kind: "RM" as never }, input) === "OLD", "RM keeps its own Use Primary rule");
+  assert(sheetDemandOwner(record, { groupMembers: new Map(), materials }) === "OLD", "no primary set → Pack BOM item");
+});
+
+Deno.test("PM group with a closed Pack BOM item: the Material Group Primary row carries the sheet demand (owner 2026-12-24)", () => {
+  const build = (primary: boolean) => {
+    const base = baseInput({
+      packBoms: new Map([["SKU1", { pack_bom_id: "B1", sfg_qty: 20, output_qty: 1, output_uom_code: "BAG", inputs: [
+        { material_id: "PM-OLD", qty: 1, uom_code: "NOS", storage_location_id: "P1LOC", material_group_id: "GP" },
+      ] }]]),
+      groupMembers: new Map([["GP", [
+        { material_id: "PM-NEW", active: true, is_primary: primary },
+        { material_id: "PM-OTHER", active: true, is_primary: false },
+      ]]]),
+      materials: new Map([
+        ["RM-A", material("RM-A", "RM")], ["RM-B", material("RM-B", "RM")], ["RM-C", material("RM-C", "RM")],
+        ["PM-OLD", material("PM-OLD", "PM", "NOS")], ["PM-NEW", material("PM-NEW", "PM", "NOS")], ["PM-OTHER", material("PM-OTHER", "PM", "NOS")],
+      ]),
+    });
+    return buildRequirementRows({
+      ...base,
+      planLines: [line({ entry_id: "p1", plan_type: "FINAL", base_qty: 3000 })],
+      demandAt: null,
+      // Only the new item has stock; the old Pack BOM item is closed with none.
+      stockRows: [{ material_id: "PM-NEW", storage_location_id: "P1LOC", stock_type_code: "UNRESTRICTED", qty: 100000 }],
+      reservations: [], applyReservations: true, consumptionByMaterial: new Map(), inboundEvents: [], policies: [], leadTimes: new Map(),
+      materialUniverse: ["PM-OLD", "PM-NEW", "PM-OTHER"],
+    });
+  };
+  const cm = (output: ReturnType<typeof build>, id: string) => output.rows.find((row) => row.material_id === id)?.metrics.cm_req ?? 0;
+  const withPrimary = build(true);
+  assert(cm(withPrimary, "PM-NEW") > 0, "Primary item (the one with stock) shows the group's CM Req");
+  assert(cm(withPrimary, "PM-OLD") === 0, "closed Pack BOM item shows no demand");
+  // No Primary set → previous rule: the Pack BOM item owns the sheet demand.
+  const noPrimary = build(false);
+  assert(cm(noPrimary, "PM-OLD") > 0 && cm(noPrimary, "PM-NEW") === 0, "no Primary → Pack BOM item (unchanged behaviour)");
+  assertEqual(cm(withPrimary, "PM-NEW"), cm(noPrimary, "PM-OLD"), "same demand, only the owner differs");
 });

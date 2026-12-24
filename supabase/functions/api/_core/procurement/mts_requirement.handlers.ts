@@ -307,7 +307,7 @@ export async function loadFormulationMasters(companyId: string, extraStrokeIds: 
   }
   const memberRows = ownedGroupIds.size === 0 ? [] as JsonRecord[] : await fetchInChunks<JsonRecord>([...ownedGroupIds], (chunk) => serviceRoleClient
     .schema("erp_master").from("material_category_group_member")
-    .select("id, group_id, material_id, active").in("group_id", chunk));
+    .select("id, group_id, material_id, active, is_primary").in("group_id", chunk));
   const directMaterialIds = [
     ...strokeLines.map((l) => text(l.material_id)),
     ...bomLines.filter((l) => text(l.line_type) === "INPUT").map((l) => text(l.material_id)),
@@ -315,7 +315,7 @@ export async function loadFormulationMasters(companyId: string, extraStrokeIds: 
   const mapping = applyCompanyMaterialMapping({
     directMaterialIds,
     members: memberRows.map((member) => ({
-      material_id: text(member.material_id), active: member.active !== false, group_id: text(member.group_id), source_id: text(member.id) || undefined,
+      material_id: text(member.material_id), active: member.active !== false, is_primary: member.is_primary === true, group_id: text(member.group_id), source_id: text(member.id) || undefined,
     })),
     mapped: mappedMaterialIds,
   });

@@ -891,6 +891,18 @@ export async function addMaterialCategoryMember(payload) {
   );
 }
 
+export async function setMaterialCategoryMemberPrimary(memberId, isPrimary = true) {
+  return fetchJson(
+    "/api/om/material/category-group/member",
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ member_id: memberId, is_primary: isPrimary }),
+    },
+    "OM_MEMBER_PRIMARY_FAILED"
+  );
+}
+
 export async function updateMaterialCategoryGroup(payload) {
   return fetchJson(
     "/api/om/material/category-group",

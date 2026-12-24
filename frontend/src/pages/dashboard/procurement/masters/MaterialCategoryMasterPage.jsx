@@ -21,6 +21,7 @@ import {
   deleteMaterialCategoryGroup,
   listMaterialCategoryGroups,
   removeMaterialCategoryMember,
+  setMaterialCategoryMemberPrimary,
   updateMaterialCategoryGroup,
 } from "../../om/omApi.js";
 import { MASTER_PICKER_FETCH_LIMIT, useMaterialOptionsQuery } from "../../../../hooks/queries/useOmMasterQueries.js";
@@ -30,6 +31,7 @@ const ERROR_LABELS = {
   OM_MCG_CREATE_FAILED:      "Could not create group. Check required fields.",
   OM_MCG_MEMBER_ADD_FAILED:  "Could not add member.",
   OM_MCG_MEMBER_REMOVE_FAILED: "Could not remove member.",
+  OM_MEMBER_PRIMARY_FAILED:  "Could not change the Primary item.",
   OM_CATEGORY_GROUP_EXISTS:  "A group with this name already exists.",
   OM_MEMBER_EXISTS:          "This material is already a member of this group.",
   OM_MCG_UPDATE_FAILED:      "Could not update group.",
@@ -208,6 +210,21 @@ export default function MaterialCategoryMasterPage() {
     }
   }
 
+  async function handleTogglePrimary(member) {
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await setMaterialCategoryMemberPrimary(member.id, !member.is_primary);
+      setNotice(member.is_primary ? "Primary cleared." : "Primary item set.");
+      await Promise.all([groupQuery.refetch(), materialQuery.refetch()]);
+    } catch (e) {
+      setError(label(e instanceof Error ? e.message : "OM_MEMBER_PRIMARY_FAILED"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleCreate() {
     if (!form.group_name.trim()) {
       setError("Group name is required.");
@@ -368,6 +385,15 @@ export default function MaterialCategoryMasterPage() {
                                           <span className="font-mono text-xs text-slate-500">{mat?.pace_code || "—"}</span>
                                           <span className="text-slate-900">{mat?.material_name || member.material_id}</span>
                                         </div>
+                                        <div className="flex items-center gap-2">
+                                        <button
+                                          type="button"
+                                          disabled={saving}
+                                          onClick={(e) => { e.stopPropagation(); void handleTogglePrimary(member); }}
+                                          className="border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 disabled:opacity-40"
+                                        >
+                                          {member.is_primary ? "Clear Primary" : "Set Primary"}
+                                        </button>
                                         <button
                                           type="button"
                                           disabled={saving}
@@ -376,6 +402,7 @@ export default function MaterialCategoryMasterPage() {
                                         >
                                           Remove
                                         </button>
+                                        </div>
                                       </div>
                                     );
                                   })}

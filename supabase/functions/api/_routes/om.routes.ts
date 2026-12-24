@@ -13,6 +13,7 @@ import type { ContextResolution } from "../_pipeline/context.ts";
 import {
   addMaterialCategoryMemberHandler,
   removeMaterialCategoryMemberHandler,
+  setMaterialCategoryMemberPrimaryHandler,
   updateMaterialCategoryGroupHandler,
   deleteMaterialCategoryGroupHandler,
   bulkSaveMaterialsHandler,
@@ -202,6 +203,8 @@ export async function dispatchOmRoutes(
       return await addMaterialCategoryMemberHandler(req, ctx);
     case "DELETE:/api/om/material/category-group/member":
       return await removeMaterialCategoryMemberHandler(req, ctx);
+    case "PATCH:/api/om/material/category-group/member":
+      return await setMaterialCategoryMemberPrimaryHandler(req, ctx);
 
     case "POST:/api/om/vendor":
       return await createVendorHandler(req, ctx);

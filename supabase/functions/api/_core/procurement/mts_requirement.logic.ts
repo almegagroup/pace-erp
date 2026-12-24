@@ -440,6 +440,8 @@ export type PrimaryDecision = { stroke_master_id: string; material_group_id: str
 export type GroupMember = {
   material_id: string;
   active: boolean;
+  /** Material Group master "Primary" flag (one per group). PM sheet demand belongs to it. */
+  is_primary?: boolean;
   /** The actual material-group row identity supplied by the loader. */
   group_id?: string;
   /** Immutable membership-row identity when supplied by the read-only loader. */
@@ -1039,7 +1041,7 @@ export function applyCompanyMaterialMapping(input: {
     if (!input.mapped.has(member.material_id)) continue;
     const key = `${member.group_id ?? ""}|${member.material_id}`;
     const prior = membersByGroupAndMaterial.get(key);
-    membersByGroupAndMaterial.set(key, prior ? { ...prior, active: prior.active || member.active } : member);
+    membersByGroupAndMaterial.set(key, prior ? { ...prior, active: prior.active || member.active, is_primary: prior.is_primary === true || member.is_primary === true } : member);
   }
   const members = [...membersByGroupAndMaterial.values()];
   const unmappedMembers = [...new Set(input.members.filter((m) => !input.mapped.has(m.material_id)).map((m) => m.material_id))].sort();
@@ -2366,6 +2368,23 @@ export function rephaseCurrentMonthFixedDemand(
   });
 }
 
+
+/**
+ * Owner 2026-12-24: who a PM group line's sheet demand (Req / Prorata / Net Req) belongs to.
+ * The Material Group's Primary item when it is an active candidate of the line; otherwise the Pack BOM
+ * line's own item (candidates[0], the previous rule). A closed Pack BOM item therefore never parks the
+ * group's demand on a row with no stock. RM lines keep their own Use Primary rule. Display only:
+ * stock draw order, group shortage and the waterfall keep using `candidates` unchanged.
+ */
+export function sheetDemandOwner(
+  record: Pick<DemandRecord, "kind" | "group_id" | "candidates">,
+  input: { groupMembers: ReadonlyMap<string, readonly GroupMember[]>; materials: ReadonlyMap<string, { status?: string | null } | undefined> },
+): string | undefined {
+  if (record.kind !== "PM" || !record.group_id) return record.candidates[0];
+  const primary = (input.groupMembers.get(record.group_id) ?? []).find((member) =>
+    member.is_primary === true && member.active && input.materials.get(member.material_id)?.status !== "INACTIVE" && record.candidates.includes(member.material_id));
+  return primary?.material_id ?? record.candidates[0];
+}
 export function buildRequirementRows(input: RequirementInput): RequirementOutput {
   const effective = effectivePlanAt(input.planLines, input.demandAt);
   const explosion = explodeDemand({ ...input, effective });
@@ -2391,7 +2410,7 @@ export function buildRequirementRows(input: RequirementInput): RequirementOutput
   const planDemandByMaterial = new Map<string, Map<string, number>>();
   for (const record of explosion.records) {
     if (record.use_primary === false) continue;
-    const owner = record.candidates[0];
+    const owner = sheetDemandOwner(record, input);
     if (!owner) continue;
     const byDay = planDemandByMaterial.get(owner) ?? new Map<string, number>();
     byDay.set(record.day, (byDay.get(record.day) ?? 0) + record.qty);

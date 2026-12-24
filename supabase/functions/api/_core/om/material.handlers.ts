@@ -1597,6 +1597,70 @@ export async function addMaterialCategoryMemberHandler(
   }
 }
 
+export async function setMaterialCategoryMemberPrimaryHandler(
+  req: Request,
+  ctx: OmHandlerContext,
+): Promise<Response> {
+  try {
+    const body = await parseBody(req);
+    const memberId = toTrimmedString(body.member_id);
+    const makePrimary = body.is_primary !== false;
+    if (!memberId) {
+      return materialErrorResponse(req, ctx, "OM_MEMBER_PRIMARY_FAILED", 400, "Member ID required");
+    }
+
+    const { data: member, error: memberError } = await serviceRoleClient
+      .schema("erp_master")
+      .from("material_category_group_member")
+      .select("id, group_id")
+      .eq("id", memberId)
+      .maybeSingle();
+    if (memberError || !member?.id) {
+      return materialErrorResponse(req, ctx, "OM_MEMBER_NOT_FOUND", 404, "Group member not found");
+    }
+
+    // Company scope: the group's own company must be one the caller may work in.
+    const { data: group } = await serviceRoleClient
+      .schema("erp_master")
+      .from("material_category_group")
+      .select("company_id")
+      .eq("id", member.group_id)
+      .maybeSingle();
+    const groupCompanyId = toTrimmedString(group?.company_id);
+    if (groupCompanyId) {
+      try {
+        await assertCompanyScope(ctx, groupCompanyId);
+      } catch {
+        return materialErrorResponse(req, ctx, "COMPANY_SCOPE_VIOLATION", 403, "You do not have access to this company.");
+      }
+    }
+
+    // One Primary per group: clear the others first (unique index allows a single true).
+    if (makePrimary) {
+      const { error: clearError } = await serviceRoleClient
+        .schema("erp_master")
+        .from("material_category_group_member")
+        .update({ is_primary: false })
+        .eq("group_id", member.group_id)
+        .eq("is_primary", true)
+        .neq("id", memberId);
+      if (clearError) throw new Error("OM_MEMBER_PRIMARY_FAILED");
+    }
+    const { data, error } = await serviceRoleClient
+      .schema("erp_master")
+      .from("material_category_group_member")
+      .update({ is_primary: makePrimary })
+      .eq("id", memberId)
+      .select("*")
+      .single();
+    if (error) throw new Error("OM_MEMBER_PRIMARY_FAILED");
+    return okResponse({ data }, ctx.request_id, req);
+  } catch (err) {
+    const code = (err as Error).message || "OM_MEMBER_PRIMARY_FAILED";
+    return materialErrorResponse(req, ctx, code, 400, "Category member primary update failed");
+  }
+}
+
 export async function removeMaterialCategoryMemberHandler(
   req: Request,
   ctx: OmHandlerContext,
