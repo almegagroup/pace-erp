@@ -530,7 +530,7 @@ export async function listQADocumentsHandler(
       grnRows = await fetchInChunks<JsonRecord>(grnIdsForRows, (chunk) => serviceRoleClient
         .schema("erp_procurement")
         .from("goods_receipt")
-        .select("id, grn_number, grn_date, status, reversal_approved_at, reversal_reason, gate_entry_id, vendor_id, transporter_id, invoice_number, invoice_date, bulk_challan_number, bulk_challan_date, lr_number, lr_date, bulk_ewaybill_number, batch_lot_number, rst_number")
+        .select("id, grn_number, grn_date, status, reversal_approved_at, reversal_reason, gate_entry_id, vendor_id, transporter_id, invoice_number, invoice_date, bulk_challan_number, bulk_challan_date, lr_number, lr_date, bulk_ewaybill_number, batch_lot_number, rst_number, uom_code, per_pack_qty")
         .in("id", chunk));
     } catch (grnError) {
       logDbError("listQADocumentsHandler GRN resolve", grnError);
@@ -619,6 +619,9 @@ export async function listQADocumentsHandler(
         // QA history is retained after GRN reversal, but it must not look like
         // an active usage decision once the source receipt has been reversed.
         public_status: grnReversed ? "REVERSED" : mapQaStatusForResponse(row.status),
+        // QA runs in base UoM; these let the page also show the quantity in the GRN unit.
+        grn_uom_code: grn?.uom_code ?? null,
+        grn_per_pack_qty: grn?.per_pack_qty ?? null,
         pace_code: material?.pace_code ?? null,
         material_name: material?.material_name ?? null,
         material_category: material?.material_category ?? null,

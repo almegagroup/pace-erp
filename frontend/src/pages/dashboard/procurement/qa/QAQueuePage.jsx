@@ -66,6 +66,15 @@ function qtyText(value) {
   return Number.isFinite(qty) && qty > 0 ? String(Number(qty.toFixed(6))) : "";
 }
 
+// QA quantities are in base UoM (e.g. 7500 MTR); this is the same quantity in
+// the unit the GRN was posted in (e.g. 25 NOS). Empty when both are the same.
+function grnUnitText(row, qty) {
+  const perPack = Number(row.grn_per_pack_qty);
+  const amount = Number(qty);
+  if (!row.grn_uom_code || row.grn_uom_code === row.uom_code || !(perPack > 0) || !(amount > 0)) return "";
+  return `${Number((amount / perPack).toFixed(4)).toLocaleString()} ${row.grn_uom_code}`;
+}
+
 function newDecisionRow(defaultDecision, defaultQty) {
   return {
     key:
@@ -200,6 +209,7 @@ export default function QAQueuePage() {
         return (
           <>
             {Number(row.total_qty ?? 0).toLocaleString()} {row.uom_code || ""}
+            {grnUnitText(row, row.total_qty) ? <span className="ml-1 text-slate-500">({grnUnitText(row, row.total_qty)})</span> : null}
             {remaining > 0 && remaining !== Number(row.total_qty ?? 0) ? (
               <span className="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
                 {remaining} pending
@@ -958,14 +968,14 @@ function QaExpandedPanel({ row, companyId, onChanged, onCollapse }) {
               <div className="h-8 flex items-center px-1 text-[12px] text-slate-700">{storageLocationLabel}</div>
             </ErpDenseFormRow>
             <ErpDenseFormRow label="Total Qty">
-              <div className="h-8 flex items-center px-1 text-[12px] text-slate-700">{totalQty} {row.uom_code || ""}</div>
+              <div className="h-8 flex items-center px-1 text-[12px] text-slate-700">{totalQty} {row.uom_code || ""}{grnUnitText(row, totalQty) ? ` (${grnUnitText(row, totalQty)})` : ""}</div>
             </ErpDenseFormRow>
             <ErpDenseFormRow label="Decided Qty">
-              <div className="h-8 flex items-center px-1 text-[12px] text-slate-700">{Number(detail?.decided_qty ?? row.decided_qty ?? 0)}</div>
+              <div className="h-8 flex items-center px-1 text-[12px] text-slate-700">{Number(detail?.decided_qty ?? row.decided_qty ?? 0)}{grnUnitText(row, detail?.decided_qty ?? row.decided_qty) ? ` (${grnUnitText(row, detail?.decided_qty ?? row.decided_qty)})` : ""}</div>
             </ErpDenseFormRow>
             <ErpDenseFormRow label="Remaining Qty">
               <div className={`h-8 flex items-center px-1 text-[12px] font-semibold ${remainingQty > 0 ? "text-amber-700" : "text-emerald-700"}`}>
-                {remainingQty}
+                {remainingQty}{grnUnitText(row, remainingQty) ? ` (${grnUnitText(row, remainingQty)})` : ""}
               </div>
             </ErpDenseFormRow>
           </div>
@@ -1036,7 +1046,7 @@ function QaExpandedPanel({ row, companyId, onChanged, onCollapse }) {
                 return (
                   <div key={r.key} className="grid items-end gap-2 lg:grid-cols-[120px_180px_1fr_auto]">
                     <label className="grid gap-0.5 text-[10px] font-medium text-slate-600">
-                      Quantity
+                      Quantity ({row.uom_code || ""}){grnUnitText(row, r.quantity) ? ` = ${grnUnitText(row, r.quantity)}` : ""}
                       <input
                         type="number"
                         min="0"
@@ -1118,7 +1128,7 @@ function QaExpandedPanel({ row, companyId, onChanged, onCollapse }) {
                   {decisionLines.map((line) => (
                     <tr key={line.id} className="border-t border-slate-100">
                       <td className="py-1 pr-2 font-medium">{line.usage_decision}</td>
-                      <td className="py-1 pr-2">{line.decision_qty}</td>
+                      <td className="py-1 pr-2">{line.decision_qty} {row.uom_code || ""}{grnUnitText(row, line.decision_qty) ? ` (${grnUnitText(row, line.decision_qty)})` : ""}</td>
                       <td className="py-1 pr-2 font-mono">{line.movement_type_code}</td>
                       <td className="py-1 pr-2">{line.posting_status}</td>
                       <td className="py-1 pr-2 text-slate-500">{line.remarks || "—"}</td>
