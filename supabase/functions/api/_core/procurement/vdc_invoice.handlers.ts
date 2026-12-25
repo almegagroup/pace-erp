@@ -203,7 +203,7 @@ export async function completeVdcPgiOnlyHandler(req: Request, ctx: ProcurementHa
     if (missing.length) return fail(req, ctx, "VDC_PGI_ONLY_FIELDS_INCOMPLETE", 400, `Missing before PGI can post: ${missing.join(", ")}.`);
     const dispatchDate = text(dc.dispatch_date);
     if (!isValidDeferredDispatchDate(text(dc.lr_date), dispatchDate)) {
-      return fail(req, ctx, "VDC_PGI_ONLY_DISPATCH_DATE_INVALID", 400, "Dispatch Date must be on/after LR Date, not in the future, and not more than 2 days old (free back date up to 25 Dec 2026).");
+      return fail(req, ctx, "VDC_PGI_ONLY_DISPATCH_DATE_INVALID", 400, "Dispatch Date must be on/after LR Date, not in the future, and not more than 2 days old (free back date up to 31 Dec 2026).");
     }
 
     const { data: lineData, error: lineError } = await serviceRoleClient

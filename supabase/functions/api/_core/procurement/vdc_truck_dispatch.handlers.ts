@@ -221,7 +221,7 @@ export async function postVdcTruckDispatchUploadHandler(req: Request, ctx: Procu
         results.push({ dc_id: dcId, ok: false, code: "VDC_UPLOAD_DO_NOT_PENDING", message: "Invoice is not made yet for this DO — post it in SO02 first." }); continue;
       }
       if (truckNumber.length < 4) { results.push({ dc_id: dcId, ok: false, code: "VDC_UPLOAD_TRUCK_INVALID", message: "Truck Number must contain at least 4 characters." }); continue; }
-      if (!validDispatchDate(text(dc.lr_date), dispatchDate)) { results.push({ dc_id: dcId, ok: false, code: "VDC_UPLOAD_DISPATCH_DATE_INVALID", message: "Dispatch Date must be on/after LR Date, not in the future, and not more than 2 days old (free back date up to 25 Dec 2026)." }); continue; }
+      if (!validDispatchDate(text(dc.lr_date), dispatchDate)) { results.push({ dc_id: dcId, ok: false, code: "VDC_UPLOAD_DISPATCH_DATE_INVALID", message: "Dispatch Date must be on/after LR Date, not in the future, and not more than 2 days old (free back date up to 31 Dec 2026)." }); continue; }
       const { error: updateError } = await serviceRoleClient.schema("erp_procurement").from("delivery_challan")
         .update({ vehicle_number: truckNumber, dispatch_date: dispatchDate }).eq("id", dcId).eq("status", "INVOICED");
       if (updateError) { results.push({ dc_id: dcId, ok: false, code: "VDC_UPLOAD_SAVE_FAILED", message: "Unable to save Truck and Dispatch Date." }); continue; }
