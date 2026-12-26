@@ -2872,6 +2872,9 @@ export async function listReservationsHandler(
         status: row.status || "—",
         required_by_date: row.required_by_date || "—",
         created_by: userLabel,
+        // userLabel is "P0004-Name"; split it for the two user columns.
+        user_id: userLabel.split("-")[0],
+        user_name: userLabel.split("-").slice(1).join("-") || "—",
         created_at: formatDateTimeDisplay(row.created_at) || "—",
       };
     });

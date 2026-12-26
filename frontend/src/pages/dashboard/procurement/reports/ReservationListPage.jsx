@@ -45,6 +45,9 @@ const DEFAULT_VISIBLE_COLUMNS = [
   "uom_code",
   "status",
   "required_by_date",
+  "created_at",
+  "user_id",
+  "user_name",
 ];
 
 const SOURCE_TYPE_OPTIONS = [
@@ -189,8 +192,9 @@ export default function ReservationListPage() {
       { key: "uom_code", label: "UoM", width: "80px" },
       { key: "status", label: "Status", width: "110px" },
       { key: "required_by_date", label: "Required By", width: "120px" },
-      { key: "created_by", label: "Created By", width: "200px" },
-      { key: "created_at", label: "Created At", width: "170px" },
+      { key: "created_at", label: "Reservation Date", width: "170px" },
+      { key: "user_id", label: "User ID", width: "90px" },
+      { key: "user_name", label: "User Name", width: "180px" },
     ],
     [],
   );
