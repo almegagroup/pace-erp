@@ -2643,6 +2643,7 @@ type ReservationRow = {
   reservation_number: string;
   source_type: string;
   source_id: string;
+  source_line_id: string;
   company_id: string;
   material_id: string;
   storage_location_id: string;
@@ -2689,7 +2690,7 @@ export async function listReservationsHandler(
     let query = serviceRoleClient
       .schema("erp_production")
       .from("reservation_document")
-      .select("id, reservation_number, source_type, source_id, company_id, material_id, storage_location_id, batch_number, required_qty, uom_code, required_by_date, issued_qty, balance_qty, status, created_by, created_at")
+      .select("id, reservation_number, source_type, source_id, source_line_id, company_id, material_id, storage_location_id, batch_number, required_qty, uom_code, required_by_date, issued_qty, balance_qty, status, created_by, created_at")
       .eq("company_id", companyId)
       .order("created_at", { ascending: false });
     query = (query as unknown as { gte: (column: string, value: string) => typeof query }).gte("created_at", dateFrom);
@@ -2711,6 +2712,7 @@ export async function listReservationsHandler(
       reservation_number: toTrimmedString(row.reservation_number),
       source_type: toTrimmedString(row.source_type).toUpperCase(),
       source_id: toTrimmedString(row.source_id),
+      source_line_id: toTrimmedString(row.source_line_id),
       company_id: toTrimmedString(row.company_id),
       material_id: toTrimmedString(row.material_id),
       storage_location_id: toTrimmedString(row.storage_location_id),
@@ -2728,6 +2730,22 @@ export async function listReservationsHandler(
     const materialIdsForLookup = [...new Set(reservationRows.map((row) => row.material_id).filter(Boolean))];
     const slocIdsForLookup = [...new Set(reservationRows.map((row) => row.storage_location_id).filter(Boolean))];
     const userIdsForLookup = [...new Set(reservationRows.map((row) => row.created_by).filter(Boolean))];
+
+    // A transfer reserves only at the source; the destination lives on its request line.
+    const transferLineIds = [...new Set(reservationRows
+      .filter((row) => row.source_type === "LOCATION_TRANSFER")
+      .map((row) => row.source_line_id)
+      .filter(Boolean))];
+    let transferLineRows: JsonRecord[];
+    try {
+      transferLineRows = await fetchInChunks<JsonRecord>(transferLineIds, (idChunk) =>
+        serviceRoleClient.schema("erp_inventory").from("location_transfer_request_line")
+          .select("id, target_storage_location_id").in("id", idChunk));
+    } catch {
+      return reportErrorResponse(req, ctx, "RESERVATION_LIST_FETCH_FAILED", 500, "Unable to fetch reservation list.");
+    }
+    const targetSlocByLine = new Map(transferLineRows.map((row) => [toTrimmedString(row.id), toTrimmedString(row.target_storage_location_id)]));
+    const allSlocIds = [...new Set([...slocIdsForLookup, ...targetSlocByLine.values()].filter(Boolean))];
 
     const sourceIdsByType = new Map<string, Set<string>>();
     for (const row of reservationRows) {
@@ -2750,7 +2768,7 @@ export async function listReservationsHandler(
             .from("material_master")
             .select("id, material_name, document_name, external_code")
             .in("id", idChunk)),
-        fetchInChunks<JsonRecord>(slocIdsForLookup, (idChunk) =>
+        fetchInChunks<JsonRecord>(allSlocIds, (idChunk) =>
           serviceRoleClient
             .schema("erp_inventory")
             .from("storage_location_master")
@@ -2845,6 +2863,7 @@ export async function listReservationsHandler(
         material: materialLabel,
         external_code: toTrimmedString(material?.external_code) || "—",
         storage_location: toTrimmedString(sloc?.code) || "—",
+        to_location: toTrimmedString(slocMap.get(targetSlocByLine.get(row.source_line_id) ?? "")?.code) || "—",
         batch_number: row.batch_number || "—",
         required_qty: normalizeNumber(row.required_qty),
         issued_qty: normalizeNumber(row.issued_qty),
