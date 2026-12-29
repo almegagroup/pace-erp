@@ -1651,6 +1651,10 @@ LOCKED column order:**
   first real caller.
 - Commits: `49bc253` (flat per-column filter), `17189d1` (date-column Year/Month/Day tree).
 
+**Only POSTED GRNs (business owner, 2026-12-29).** Tab 1, the Settlement Pending list, Settlement create
+and Add Component never take a REVERSED GRN. A SPLIT GRN is excluded too: only its child GRNs appear,
+because they carry the invoice numbers.
+
 **Settlement (Leg 2 Invoice) — a separate button inside Tab 1, reached from a Pending-status
 Discrepancy row — Final Design: ✅ LOCKED 2026-10-04 (business owner + design session).**
 - **One page, two tabs — "Pending" (create) and "Settled" (view + reverse)** — same shape as

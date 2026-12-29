@@ -489,9 +489,13 @@ export async function createCrcpCostComponentHandler(
 
     const { data: grn, error: grnError } = await serviceRoleClient
       .schema("erp_procurement").from("goods_receipt")
-      .select("id, company_id, po_id, sto_id").eq("id", grnId).single();
+      .select("id, company_id, po_id, sto_id, status").eq("id", grnId).single();
     if (grnError || !grn) {
       return crcpErrorResponse(req, ctx, "CRCP_COST_COMPONENT_GRN_NOT_FOUND", 404, "GRN not found.");
+    }
+    // Same rule as the list: a SPLIT or REVERSED receipt takes no new cost.
+    if (grn.status !== "POSTED") {
+      return crcpErrorResponse(req, ctx, "CRCP_COST_COMPONENT_GRN_NOT_POSTED", 409, "This GRN was split or reversed. Refresh the list.");
     }
 
     const [poResp, stoResp] = await Promise.all([
