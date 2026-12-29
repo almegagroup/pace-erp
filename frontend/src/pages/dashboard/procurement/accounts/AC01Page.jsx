@@ -829,6 +829,13 @@ export default function AC01Page({ readOnly = false, initialGrnId = null }) {
       setError('Check "I Verify" before saving.');
       return;
     }
+    // Same component twice may be two real bills -- ask only when this save adds one more.
+    const countByType = (lines) => lines.reduce((map, line) => map.set(line.cost_type, (map.get(line.cost_type) ?? 0) + 1), new Map());
+    const before = countByType(grnDetailQuery.data?.cost_lines ?? []);
+    const repeated = [...countByType(costLines.filter((line) => Number(line.amount) > 0))]
+      .filter(([type, count]) => count > 1 && count > (before.get(type) ?? 0))
+      .map(([type]) => type.replaceAll("_", " "));
+    if (repeated.length && !window.confirm(`${repeated.join(", ")} is entered more than once. Save anyway?`)) return;
     setSaving(true);
     setError("");
     try {

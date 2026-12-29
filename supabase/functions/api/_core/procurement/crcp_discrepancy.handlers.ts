@@ -20,6 +20,7 @@
  * Authority: Backend
  */
 
+import { componentLabel, costKey, deductionKey, findExactCopy } from "./landed_duplicates.ts";
 import type { ContextResolution } from "../../_pipeline/context.ts";
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { errorResponse, okResponse } from "../response.ts";
@@ -549,6 +550,23 @@ export async function createCrcpCostComponentHandler(
 
     let lcId = existingLc?.id as string | undefined;
     if (lcId) {
+      const { data: currentLines, error: currentLinesError } = await serviceRoleClient
+        .schema("erp_procurement").from("landed_cost_line")
+        .select("cost_type, amount, entry_mode, party_type, cha_id, bill_reference").eq("lc_id", lcId);
+      if (currentLinesError) {
+        return crcpErrorResponse(req, ctx, "CRCP_COST_COMPONENT_LINE_CREATE_FAILED", 500, "Unable to add cost component.");
+      }
+      const sameType = ((currentLines ?? []) as JsonRecord[]).filter((row) => toTrimmedString(row.cost_type) === costType);
+      if (findExactCopy([{ cost_type: costType, amount, bill_reference: body.bill_reference }], sameType, costKey)) {
+        return crcpErrorResponse(req, ctx, "CRCP_COST_COMPONENT_DUPLICATE", 409,
+          `This GRN already has ${componentLabel(costType)} ${amount} with the same bill no.`);
+      }
+      if (sameType.length > 0 && body.allow_same_type !== true) {
+        const amounts = sameType.map((row) => `${Number(row.amount)}${row.entry_mode === "PER_UOM" ? " per unit" : ""}`).join(", ");
+        return crcpErrorResponse(req, ctx, "CRCP_COST_COMPONENT_EXISTS", 409,
+          `This GRN already has ${componentLabel(costType)} (${amounts}).`);
+      }
+
       const { error: ownershipError } = await serviceRoleClient
         .schema("erp_procurement").from("landed_cost")
         .update({ itc_owner_company_id: billToCompanyId })

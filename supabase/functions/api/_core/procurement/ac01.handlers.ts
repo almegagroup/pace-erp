@@ -21,6 +21,7 @@ import { fetchInChunks } from "../../_shared/chunkedIn.ts";
 import { resolveUserDisplayNames } from "../../_shared/resolveUserDisplayNames.ts";
 import { readAclSnapshotDecisionAny } from "../../_shared/acl_snapshot.ts";
 import { cascadeRecalculate } from "./opening_stock.handlers.ts";
+import { componentLabel, costKey, deductionKey, findExactCopy } from "./landed_duplicates.ts";
 
 type JsonRecord = Record<string, unknown>;
 type ProcurementHandlerContext = {
@@ -1501,6 +1502,11 @@ export async function saveAC01GRNCostHandler(
 
     const costLines = Array.isArray(body.cost_lines) ? body.cost_lines : [];
     const deductionLines = Array.isArray(body.deduction_lines) ? body.deduction_lines : [];
+    const costCopy = findExactCopy(costLines as JsonRecord[], [], costKey);
+    if (costCopy || findExactCopy(deductionLines as JsonRecord[], [], deductionKey)) {
+      return ac01ErrorResponse(req, ctx, "AC01_DUPLICATE_COMPONENT", 409,
+        `${costCopy ? componentLabel(costCopy.cost_type) : "A deduction"} is entered twice with the same amount, party and bill no. Remove one and save.`);
+    }
     const suppliedGstPct = body.gst_pct != null ? Number(body.gst_pct) : null;
     if (suppliedGstPct != null && (!Number.isFinite(suppliedGstPct) || suppliedGstPct < 0 || suppliedGstPct > 100)) {
       return ac01ErrorResponse(req, ctx, "AC01_GST_PCT_INVALID", 422, "GST % must be between 0 and 100.");

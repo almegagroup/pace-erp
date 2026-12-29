@@ -48,7 +48,8 @@ const FIELD_CLASS = "h-8 w-full border border-slate-300 bg-white px-2 text-sm te
 function AddComponentDrawer({ row, onClose, onSaved }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const mutation = useMutation({
-    mutationFn: () => createCrcpCostComponent({
+    mutationFn: (allowSameType) => createCrcpCostComponent({
+      allow_same_type: allowSameType === true,
       grn_id: row.grn_id,
       cost_type: form.cost_type,
       amount: Number(form.amount),
@@ -57,7 +58,13 @@ function AddComponentDrawer({ row, onClose, onSaved }) {
       description: form.description.trim() || null,
     }),
     onSuccess: () => onSaved(row, form),
-    onError: (error) => pushToast({ message: error?.message ?? "Unable to add the cost component.", tone: "error" }),
+    onError: (error) => {
+      if (error?.code === "CRCP_COST_COMPONENT_EXISTS") {
+        if (window.confirm(`${error.backendMessage ?? error.message} Add anyway?`)) mutation.mutate(true);
+        return;
+      }
+      pushToast({ message: error?.backendMessage ?? error?.message ?? "Unable to add the cost component.", tone: "error" });
+    },
   });
   const amountValid = Number.isFinite(Number(form.amount)) && Number(form.amount) > 0;
   const setField = (key) => (event) => setForm((current) => ({ ...current, [key]: event.target.value }));

@@ -8,6 +8,7 @@
  * Authority: Backend
  */
 
+import { componentLabel, costKey, findExactCopy } from "./landed_duplicates.ts";
 import type { ContextResolution } from "../../_pipeline/context.ts";
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { todayIsoInKolkata } from "../../_shared/dateUtils.ts";
@@ -304,6 +305,10 @@ export async function addLCLineHandler(
 
     const existingLines = await fetchLandedCostLines(lcId);
     const lineNumber = existingLines.length + 1;
+    const newLine = { cost_type: costType, amount, bill_reference: billReference, cha_id: toTrimmedString(body.cha_id) };
+    if (findExactCopy([newLine], existingLines as JsonRecord[], costKey)) {
+      return lcErrorResponse(req, ctx, "LC_LINE_DUPLICATE", 409, `${componentLabel(costType)} with this amount and bill no. is already there.`);
+    }
 
     const { data, error } = await serviceRoleClient
       .schema("erp_procurement")

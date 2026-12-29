@@ -379,7 +379,24 @@ export default function BulkComponentMapPage() {
     if (selectedIds.length === 0) { setError("Select at least one GRN first."); return; }
     // Applying appends the same lines again every time it is run -- confirm the
     // exact GRN/material mix first so a wrong selection is caught before it writes.
-    if (!window.confirm(`${describeRemoval()}Apply to:\n\n${describeSelection()}\n\nStock rate will be updated. Continue?`)) return;
+    setApplying(true);
+    let check;
+    try {
+      check = await previewBulkComponentMap(buildRequestBody());
+      setPreviewData(check);
+    } catch (previewError) {
+      setError(previewError instanceof Error ? previewError.message : "BULK_MAP_PREVIEW_FAILED");
+      return;
+    } finally {
+      setApplying(false);
+    }
+    const repeatGrns = new Set((check.duplicate_warnings ?? []).map((w) => w.grn_id)).size;
+    const blockedCount = check.blocked?.length ?? 0;
+    const caution = [
+      repeatGrns ? `${repeatGrns} GRN already have this component with a different value.` : "",
+      blockedCount ? `${blockedCount} GRN have the exact same line and will be skipped.` : "",
+    ].filter(Boolean).join("\n");
+    if (!window.confirm(`${caution ? `${caution}\n\n` : ""}${describeRemoval()}Apply to:\n\n${describeSelection()}\n\nStock rate will be updated. Continue?`)) return;
     setApplying(true);
     try {
       const result = await applyBulkComponentMap({ ...buildRequestBody(), invoice_verified: true });
@@ -389,6 +406,7 @@ export default function BulkComponentMapPage() {
         result.removed_count ? `${result.removed_count} line removed` : "",
         result.failed_count ? `${result.failed_count} failed` : "",
         result.forbidden_count ? `${result.forbidden_count} no access` : "",
+        result.blocked?.length ? `${result.blocked.length} skipped (already there)` : "",
         result.downstream_failures ? `${result.downstream_failures} later-stage rate not updated` : "",
       ].filter(Boolean).join(" · ");
       const pending = (result.valuation_pending ?? []).map((row) => `${row.grn_number}: ${row.valuation_note}`);
@@ -680,7 +698,7 @@ export default function BulkComponentMapPage() {
                 label: "",
                 width: "120px",
                 render: (row) => (duplicateGrnIds.has(row[rowKeyField])
-                  ? <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800" title="This exact component+value already exists on this GRN">⚠ duplicate?</span>
+                  ? <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800" title="This GRN already has this component">⚠ already has</span>
                   : null),
               },
             ]}
@@ -721,12 +739,15 @@ export default function BulkComponentMapPage() {
                   {previewData.forbidden.length} GRN{previewData.forbidden.length === 1 ? "" : "s"} have no write access (neither AC01 nor PO12) and will be skipped.
                 </p>
               ) : null}
-              {duplicateWarnings.length ? (
-                <p className="text-amber-700">
-                  {duplicateWarnings.length} duplicate component+value match{duplicateWarnings.length === 1 ? "" : "es"} found — see the ⚠ marker in the grid above. Not blocked, just flagged.
+              {previewData.blocked?.length ? (
+                <p className="text-rose-700">
+                  Skipped, exact line already there: {previewData.blocked.map((row) => row.grn_number).join(", ")}
                 </p>
               ) : null}
-              {!previewData.forbidden?.length && !duplicateWarnings.length ? <p>No issues found — ready to apply.</p> : null}
+              {duplicateWarnings.length ? (
+                <p className="text-amber-700">⚠ GRNs marked in the grid already have this component.</p>
+              ) : null}
+              {!previewData.forbidden?.length && !previewData.blocked?.length && !duplicateWarnings.length ? <p>No issues found — ready to apply.</p> : null}
             </div>
           ) : null}
         </ErpSectionCard>

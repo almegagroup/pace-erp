@@ -28,6 +28,7 @@ import type { ContextResolution } from "../../_pipeline/context.ts";
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { errorResponse, okResponse } from "../response.ts";
 import { assertCompanyScope } from "../../_shared/companyScope.ts";
+import { componentLabel, costKey, deductionKey, findExactCopy } from "./landed_duplicates.ts";
 import { consideredQtyBase, landedRatePerBaseUnit } from "./po12_math.ts";
 import { cascadeRecalculate, type CascadeNode } from "./opening_stock.handlers.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
@@ -217,6 +218,7 @@ async function buildBulkComponentMapPlan(
 ): Promise<{
   allowed: GrnPlanRow[];
   forbidden: ForbiddenRow[];
+  blocked: ForbiddenRow[];
   duplicateWarnings: Array<{ grn_id: string; grn_number: string; kind: "cost" | "deduction"; label: string; amount: number }>;
 }> {
   const grnIds = Array.isArray(body.grn_ids) ? [...new Set(body.grn_ids.map(toTrimmedString).filter(Boolean))] : [];
@@ -304,7 +306,7 @@ async function buildBulkComponentMapPlan(
   }
 
   if (allowed.length === 0) {
-    return { allowed, forbidden, duplicateWarnings: [] };
+    return { allowed, forbidden, blocked: [], duplicateWarnings: [] };
   }
 
   // Per-line distribution: SAME_TO_MANY copies the line unchanged onto every
@@ -315,86 +317,110 @@ async function buildBulkComponentMapPlan(
   // Each line carries its own mode/split_method now (2026-10-07) -- a batch
   // can freely mix, e.g., a qty-proportional Freight line with a flat
   // same-everywhere admin-fee line, in one Component Map action.
-  for (const lineInput of costLineInputs) {
-    if (lineInput.mode === "DISTRIBUTED") {
-      const perGrnAmount = distributeAmount(
-        lineInput.amount,
-        allowed.map((g) => ({ grn_id: g.grn_id, considered_qty_base: g.considered_qty_base })),
-        lineInput.split_method,
-      );
-      for (const grn of allowed) {
-        grn.cost_lines.push({ ...lineInput, amount: perGrnAmount.get(grn.grn_id) ?? 0, entry_mode: "AD_HOC" });
-      }
-    } else {
-      for (const grn of allowed) {
-        grn.cost_lines.push({ ...lineInput });
+  const distributeLines = (grns: GrnPlanRow[]) => {
+    for (const grn of grns) {
+      grn.cost_lines = [];
+      grn.deduction_lines = [];
+    }
+    for (const lineInput of costLineInputs) {
+      if (lineInput.mode === "DISTRIBUTED") {
+        const perGrnAmount = distributeAmount(
+          lineInput.amount,
+          grns.map((g) => ({ grn_id: g.grn_id, considered_qty_base: g.considered_qty_base })),
+          lineInput.split_method,
+        );
+        for (const grn of grns) {
+          grn.cost_lines.push({ ...lineInput, amount: perGrnAmount.get(grn.grn_id) ?? 0, entry_mode: "AD_HOC" });
+        }
+      } else {
+        for (const grn of grns) {
+          grn.cost_lines.push({ ...lineInput });
+        }
       }
     }
-  }
-  for (const lineInput of deductionLineInputs) {
-    if (lineInput.mode === "DISTRIBUTED" && lineInput.amount != null) {
-      const perGrnAmount = distributeAmount(
-        lineInput.amount,
-        allowed.map((g) => ({ grn_id: g.grn_id, considered_qty_base: g.considered_qty_base })),
-        lineInput.split_method,
-      );
-      for (const grn of allowed) {
-        grn.deduction_lines.push({ ...lineInput, amount: perGrnAmount.get(grn.grn_id) ?? 0 });
-      }
-    } else {
-      for (const grn of allowed) {
-        grn.deduction_lines.push({ ...lineInput });
+    for (const lineInput of deductionLineInputs) {
+      if (lineInput.mode === "DISTRIBUTED" && lineInput.amount != null) {
+        const perGrnAmount = distributeAmount(
+          lineInput.amount,
+          grns.map((g) => ({ grn_id: g.grn_id, considered_qty_base: g.considered_qty_base })),
+          lineInput.split_method,
+        );
+        for (const grn of grns) {
+          grn.deduction_lines.push({ ...lineInput, amount: perGrnAmount.get(grn.grn_id) ?? 0 });
+        }
+      } else {
+        for (const grn of grns) {
+          grn.deduction_lines.push({ ...lineInput });
+        }
       }
     }
-  }
+  };
 
-  // Duplicate-prevention check (soft warning, §3.5.8's own lock) -- compare
-  // each allowed GRN's about-to-be-added lines against its EXISTING
-  // landed_cost_line/landed_cost_deduction_line rows for an exact
-  // cost_type/deduction_type_id + amount match.
-  const allowedGrnIds = allowed.map((g) => g.grn_id);
-  const lcRows = await fetchInChunks<JsonRecord>(allowedGrnIds, (idChunk) =>
+  // Existing lines first: an exact copy blocks that GRN, the same component
+  // with anything different is only a warning the user confirms.
+  const lcRows = await fetchInChunks<JsonRecord>(allowed.map((g) => g.grn_id), (idChunk) =>
     serviceRoleClient.schema("erp_procurement").from("landed_cost")
-      .select("id, grn_id").in("grn_id", idChunk));
+      .select("id, grn_id").in("grn_id", idChunk).order("created_at", { ascending: true }));
+  // Later rows overwrite earlier ones: the latest header is the one written to.
   const lcIdByGrnId = new Map(lcRows.map((row) => [String(row.grn_id), String(row.id)]));
-  const lcIds = [...new Set(lcRows.map((row) => String(row.id)))];
+  const lcIds = [...new Set(lcIdByGrnId.values())];
   const [existingCostLines, existingDeductionLines] = await Promise.all([
     lcIds.length
       ? fetchInChunks<JsonRecord>(lcIds, (idChunk) =>
         serviceRoleClient.schema("erp_procurement").from("landed_cost_line")
-          .select("lc_id, cost_type, amount").in("lc_id", idChunk))
+          .select("lc_id, cost_type, amount, entry_mode, party_type, cha_id, bill_reference").in("lc_id", idChunk))
       : Promise.resolve([] as JsonRecord[]),
     lcIds.length
       ? fetchInChunks<JsonRecord>(lcIds, (idChunk) =>
         serviceRoleClient.schema("erp_procurement").from("landed_cost_deduction_line")
-          .select("lc_id, deduction_type_id, amount").in("lc_id", idChunk))
+          .select("lc_id, deduction_type_id, amount, party_type").in("lc_id", idChunk))
       : Promise.resolve([] as JsonRecord[]),
   ]);
+  const keptLines = new Map(allowed.map((grn) => {
+    const lcId = lcIdByGrnId.get(grn.grn_id);
+    const allCost = lcId ? existingCostLines.filter((row) => String(row.lc_id) === lcId) : [];
+    const allDeduction = lcId ? existingDeductionLines.filter((row) => String(row.lc_id) === lcId) : [];
+    const cost = allCost.filter((row) => !removeCostTypes.includes(toTrimmedString(row.cost_type)));
+    const deduction = allDeduction.filter((row) => !removeDeductionTypeIds.includes(toTrimmedString(row.deduction_type_id)));
+    grn.removed_count = (allCost.length - cost.length) + (allDeduction.length - deduction.length);
+    return [grn.grn_id, { cost, deduction }];
+  }));
+
+  // A blocked GRN leaves the batch, so a Distributed total is split again over the rest.
+  const blocked: ForbiddenRow[] = [];
+  let pending = allowed;
+  for (;;) {
+    distributeLines(pending);
+    const copies = pending.flatMap((grn) => {
+      const kept = keptLines.get(grn.grn_id)!;
+      const cost = findExactCopy(grn.cost_lines as unknown as JsonRecord[], kept.cost, costKey);
+      const deduction = findExactCopy(grn.deduction_lines as unknown as JsonRecord[], kept.deduction, deductionKey);
+      if (!cost && !deduction) return [];
+      const what = cost ? `${componentLabel(cost.cost_type)} ${Number(cost.amount)}` : "this deduction";
+      return [{ grn_id: grn.grn_id, grn_number: grn.grn_number, reason: `Already has ${what}` }];
+    });
+    if (copies.length === 0) break;
+    blocked.push(...copies);
+    const blockedIds = new Set(copies.map((row) => row.grn_id));
+    pending = pending.filter((grn) => !blockedIds.has(grn.grn_id));
+  }
 
   const duplicateWarnings: Array<{ grn_id: string; grn_number: string; kind: "cost" | "deduction"; label: string; amount: number }> = [];
-  for (const grn of allowed) {
-    const lcId = lcIdByGrnId.get(grn.grn_id);
-    if (!lcId) continue;
-    const allCost = existingCostLines.filter((row) => String(row.lc_id) === lcId);
-    const allDeduction = existingDeductionLines.filter((row) => String(row.lc_id) === lcId);
-    const existingCost = allCost.filter((row) => !removeCostTypes.includes(toTrimmedString(row.cost_type)));
-    const existingDeduction = allDeduction.filter((row) => !removeDeductionTypeIds.includes(toTrimmedString(row.deduction_type_id)));
-    grn.removed_count = (allCost.length - existingCost.length) + (allDeduction.length - existingDeduction.length);
+  for (const grn of pending) {
+    const kept = keptLines.get(grn.grn_id)!;
     for (const line of grn.cost_lines) {
-      const match = existingCost.find((row) => toTrimmedString(row.cost_type) === line.cost_type && Number(row.amount) === line.amount);
-      if (match) {
-        duplicateWarnings.push({ grn_id: grn.grn_id, grn_number: grn.grn_number, kind: "cost", label: line.cost_type, amount: line.amount });
+      if (kept.cost.some((row) => toTrimmedString(row.cost_type) === line.cost_type)) {
+        duplicateWarnings.push({ grn_id: grn.grn_id, grn_number: grn.grn_number, kind: "cost", label: componentLabel(line.cost_type), amount: line.amount });
       }
     }
     for (const line of grn.deduction_lines) {
-      const match = existingDeduction.find((row) => toTrimmedString(row.deduction_type_id) === line.deduction_type_id && Number(row.amount) === line.amount);
-      if (match && line.amount != null) {
-        duplicateWarnings.push({ grn_id: grn.grn_id, grn_number: grn.grn_number, kind: "deduction", label: line.deduction_type_id, amount: line.amount });
+      if (kept.deduction.some((row) => toTrimmedString(row.deduction_type_id) === line.deduction_type_id)) {
+        duplicateWarnings.push({ grn_id: grn.grn_id, grn_number: grn.grn_number, kind: "deduction", label: "Deduction", amount: Number(line.amount) });
       }
     }
   }
 
-  return { allowed, forbidden, duplicateWarnings };
+  return { allowed: pending, forbidden, blocked, duplicateWarnings };
 }
 
 // CHA dropdown for the page's own cost-line editor -- same
@@ -447,6 +473,7 @@ export async function previewBulkComponentMapHandler(
           removed_count: g.removed_count,
         })),
         forbidden: plan.forbidden,
+        blocked: plan.blocked,
         duplicate_warnings: plan.duplicateWarnings,
       },
       ctx.request_id,
@@ -614,6 +641,7 @@ export async function applyBulkComponentMapHandler(
         applied_count: results.filter((row) => row.status === "APPLIED").length,
         failed_count: results.filter((row) => row.status === "FAILED").length,
         forbidden_count: plan.forbidden.length,
+        blocked: plan.blocked,
         removed_count: results.reduce((sum, row) => sum + (row.removed_count ?? 0), 0),
         revalued_count: results.filter((row) => row.valuation === "UPDATED").length,
         valuation_pending: results.filter((row) => row.valuation === "SKIPPED" || row.valuation === "FAILED"),
