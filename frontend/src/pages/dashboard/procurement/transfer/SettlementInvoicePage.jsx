@@ -253,6 +253,22 @@ export default function SettlementInvoicePage() {
     });
   }
 
+  // Select all acts only on the rows the column filters are showing. With materials already picked it
+  // ticks their rows only; with none picked it ticks every shown row and picks their materials.
+  const shownIdSet = new Set(shownIds.split(","));
+  const selectableRows = pendingRows.filter((row) => shownIdSet.has(row.grn_id) && (materialIds.size === 0 || materialIds.has(row.material_id)));
+  const allShownChecked = selectableRows.length > 0 && selectableRows.every((row) => checkedGrnIds.has(row.grn_id));
+
+  function toggleAllShown() {
+    const ids = selectableRows.map((row) => row.grn_id);
+    if (allShownChecked) {
+      setCheckedGrnIds((current) => new Set([...current].filter((id) => !shownIdSet.has(id))));
+      return;
+    }
+    setMaterialIds((current) => new Set([...current, ...selectableRows.map((row) => row.material_id)]));
+    setCheckedGrnIds((current) => new Set([...current, ...ids]));
+  }
+
   async function handleCreate() {
     if (!canCreate) return;
     setSaving(true);
@@ -344,7 +360,7 @@ export default function SettlementInvoicePage() {
   const pendingColumns = [
     {
       key: "__check",
-      label: "",
+      label: <input type="checkbox" aria-label="Select all shown rows" checked={allShownChecked} disabled={selectableRows.length === 0} onChange={toggleAllShown} />,
       width: "36px",
       filterable: false,
       render: (row) => (
