@@ -89,10 +89,10 @@ export function InvoiceCopy({ invoice, copyLabel }) {
             ? [{ label: "Output IGST", rate, amount: Number(line.igst_amount ?? 0) }]
             : [{ label: "Output CGST", rate: rate / 2, amount: Number(line.cgst_amount ?? 0) }, { label: "Output SGST", rate: rate / 2, amount: Number(line.sgst_amount ?? 0) }];
           return [
-            <tr key={line.id || index} className="[&>td]:border [&>td]:border-black [&>td]:p-1 [&>td]:align-top"><td>{index + 1}</td><td><strong>{line.document_name || line.material_name || "-"}</strong>{line.batch_number ? <div>Batch: {line.batch_number}</div> : null}</td><td>{line.hsn_code || "-"}</td><td className="text-right">{number(line.quantity, 3)}</td><td className="text-right">{number(line.rate, 4)}</td><td>{line.uom_code || "-"}</td><td className="text-right font-semibold">{number(line.taxable_value)}</td></tr>,
+            <tr key={line.id || index} className="[&>td]:border [&>td]:border-black [&>td]:p-1 [&>td]:align-top"><td>{index + 1}</td><td><strong>{line.document_name || line.material_name || "-"}</strong>{line.batch_number ? <div>Batch: {line.batch_number}</div> : null}</td><td>{line.hsn_code || "-"}</td><td className="text-right">{line.quantity === null ? "" : number(line.quantity, 3)}</td><td className="text-right">{line.rate === null ? "" : number(line.rate, 4)}</td><td>{line.uom_code || "-"}</td><td className="text-right font-semibold">{number(line.taxable_value)}</td></tr>,
             ...lineTaxes.map((tax) => <tr key={`${line.id}-${tax.label}`} className="[&>td]:border-x [&>td]:border-black [&>td]:p-1"><td /><td colSpan="4" className="text-right italic">{tax.label} @ {number(tax.rate, 2)}%</td><td>{tax.label.replace("Output ", "")}</td><td className="text-right font-semibold">{number(tax.amount)}</td></tr>),
           ];
-        })}</tbody>
+        })}{Number(invoice.round_off) ? <tr className="[&>td]:border-x [&>td]:border-black [&>td]:p-1"><td /><td colSpan="5" className="text-right italic">Round Off</td><td className="text-right font-semibold">{number(invoice.round_off)}</td></tr> : null}</tbody>
         <tfoot><tr className="font-bold [&>td]:border [&>td]:border-black [&>td]:p-1"><td colSpan="3" className="text-right">Total</td><td className="text-right">{number(lines.reduce((sum, line) => sum + Number(line.quantity ?? 0), 0), 3)}</td><td colSpan="2" /><td className="text-right">{number(totalValue)}</td></tr></tfoot>
       </table>
 

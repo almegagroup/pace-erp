@@ -48,6 +48,19 @@ function formatQty(value) {
   return Number.isFinite(number) ? number.toFixed(3) : "0.000";
 }
 
+const INPUT_CLASS = "h-[26px] border border-slate-300 px-2 text-[11px]";
+
+const round2 = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
+const formatAmount = (value) => (Number.isFinite(Number(value)) ? Number(value).toFixed(2) : "0.00");
+
+// Preview of the same maths create_settlement_invoice() applies.
+function taxOf(gross, gstRate, inclusive) {
+  const amount = round2(gross);
+  const rate = Number(gstRate) || 0;
+  const taxable = inclusive ? round2(amount / (1 + rate / 100)) : amount;
+  return { taxable, gst: inclusive ? round2(amount - taxable) : round2((amount * rate) / 100) };
+}
+
 function resolveInitialTab(rawValue) {
   return rawValue === "settled" ? "settled" : "pending";
 }
@@ -57,13 +70,16 @@ function initialHeader() {
     tally_invoice_number: "",
     tally_invoice_date: "",
     posting_date: "",
-    invoice_quantity: "",
-    rate_per_uom: "",
     currency_code: "INR",
     freight_term: "",
     payment_term_id: "",
-    gst_rate: "",
     gst_treatment: "EXCLUSIVE",
+    has_freight: false,
+    freight_amount: "",
+    freight_has_gst: false,
+    freight_gst_rate: "",
+    freight_gst_treatment: "EXCLUSIVE",
+    round_off: "",
     sending_cost_center_id: "",
     receiving_cost_center_id: "",
     has_rebate: false,
@@ -85,6 +101,10 @@ export default function SettlementInvoicePage() {
 
   const [checkedGrnIds, setCheckedGrnIds] = useState(() => new Set());
   const [header, setHeader] = useState(initialHeader);
+  // Materials picked for this invoice; only their rows can be ticked.
+  const [materialIds, setMaterialIds] = useState(() => new Set());
+  const [lineInputs, setLineInputs] = useState({});
+  const [shownIds, setShownIds] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -123,17 +143,41 @@ export default function SettlementInvoicePage() {
   );
 
   // The Settlement Invoice is raised in the receipts' OWN UoM (e.g. MT): the database matches
-  // Invoice Quantity to sum(received_qty) and the printed invoice is received_qty x rate. The
-  // grid's "GRN Qty" column is the BASE UoM (e.g. KG), so summing that here made the page demand
-  // KG while the database demanded MT (and "Rate per UOM" had no UoM at all).
+  // Invoice Quantity to sum(received_qty) per material. The grid's "GRN Qty" column is the BASE
+  // UoM (e.g. KG), so grn_qty_txn / txn_uom_code are used here.
   const checkedRows = useMemo(
     () => pendingRows.filter((row) => checkedGrnIds.has(row.grn_id)),
     [pendingRows, checkedGrnIds],
   );
-  const settlementUoms = useMemo(
-    () => [...new Set(checkedRows.map((row) => String(row.txn_uom_code ?? row.base_uom_code ?? "").trim()).filter(Boolean))],
-    [checkedRows],
+  const materialOptions = useMemo(
+    () => [...new Map(pendingRows.map((row) => [row.material_id, row.material_name ?? "—"])).entries()]
+      .sort((a, b) => a[1].localeCompare(b[1])),
+    [pendingRows],
   );
+  const inclusive = header.gst_treatment === "INCLUSIVE";
+  const lines = materialOptions
+    .filter(([id]) => materialIds.has(id))
+    .map(([id, name]) => {
+      const rows = checkedRows.filter((row) => row.material_id === id);
+      const uoms = [...new Set(rows.map((row) => String(row.txn_uom_code ?? row.base_uom_code ?? "").trim()))];
+      const quantity = rows.reduce((sum, row) => sum + Number(row.grn_qty_txn ?? row.grn_qty ?? 0), 0);
+      const input = lineInputs[id] ?? {};
+      const invoiceQty = Number(input.invoice_quantity);
+      const rate = Number(input.rate_per_uom);
+      const matches = rows.length > 0 && uoms.length === 1 && Math.round(quantity * 1e6) === Math.round(invoiceQty * 1e6);
+      return { id, name, rows, uoms, quantity, input, matches, rate, ...taxOf((invoiceQty || 0) * (rate || 0), input.gst_rate, inclusive) };
+    });
+  const freight = header.has_freight
+    ? taxOf(Number(header.freight_amount) || 0, header.freight_has_gst ? header.freight_gst_rate : 0, header.freight_has_gst && header.freight_gst_treatment === "INCLUSIVE")
+    : { taxable: 0, gst: 0 };
+  const taxableTotal = lines.reduce((sum, line) => sum + line.taxable, 0);
+  const gstTotal = lines.reduce((sum, line) => sum + line.gst, 0) + freight.gst;
+  const invoiceTotal = round2(taxableTotal + gstTotal + freight.taxable + (Number(header.round_off) || 0));
+  const hiddenCount = useMemo(() => {
+    const shown = new Set(shownIds.split(","));
+    return checkedRows.filter((row) => !shown.has(row.grn_id)).length;
+  }, [checkedRows, shownIds]);
+
   // Receiver and GST type come from the checked rows (all rows must share one receiver).
   const receiverIds = [...new Set(checkedRows.map((row) => row.actual_receiver_company_id))];
   const receiverId = receiverIds.length === 1 ? receiverIds[0] : "";
@@ -146,27 +190,42 @@ export default function SettlementInvoicePage() {
   const receivingCostCenterId = receivingCostCenters.some((cc) => cc.id === header.receiving_cost_center_id)
     ? header.receiving_cost_center_id
     : "";
-  const mixedUom = settlementUoms.length > 1;
-  const settlementUom = settlementUoms.length === 1 ? settlementUoms[0] : "";
-  const runningTotal = useMemo(
-    () => checkedRows.reduce((sum, row) => sum + Number(row.grn_qty_txn ?? row.grn_qty ?? 0), 0),
-    [checkedRows],
-  );
-  const invoiceQtyNumber = Number(header.invoice_quantity);
-  const quantityMatches = checkedGrnIds.size > 0
-    && !mixedUom
-    && Number.isFinite(invoiceQtyNumber)
-    && Math.round(runningTotal * 1e6) === Math.round(invoiceQtyNumber * 1e6);
   const tallyNumber = header.tally_invoice_number.trim().toLowerCase();
   const tallyUsed = (pendingQuery.data?.used_tally_invoices ?? []).some(
     (used) => String(used.tally_invoice_number).trim().toLowerCase() === tallyNumber
       && used.tally_invoice_date === header.tally_invoice_date,
   );
-  const canCreate = quantityMatches
+  const canCreate = lines.length > 0
+    && Boolean(receiverId)
+    && lines.every((line) => line.matches && line.rate > 0)
+    && (!header.has_freight || Number(header.freight_amount) > 0)
     && !tallyUsed
     && header.tally_invoice_number.trim()
-    && header.tally_invoice_date
-    && Number(header.rate_per_uom) > 0;
+    && header.tally_invoice_date;
+
+  function toggleMaterial(materialId) {
+    setMaterialIds((current) => {
+      const next = new Set(current);
+      if (next.has(materialId)) next.delete(materialId);
+      else next.add(materialId);
+      return next;
+    });
+    // Removing a material also removes its ticks.
+    if (materialIds.has(materialId)) {
+      const gone = new Set(pendingRows.filter((row) => row.material_id === materialId).map((row) => row.grn_id));
+      setCheckedGrnIds((current) => new Set([...current].filter((id) => !gone.has(id))));
+    }
+  }
+
+  function setLine(materialId, key, value) {
+    setLineInputs((current) => ({ ...current, [materialId]: { ...current[materialId], [key]: value } }));
+  }
+
+  function clearSelection() {
+    setCheckedGrnIds(new Set());
+    setMaterialIds(new Set());
+    setLineInputs({});
+  }
 
   function toggleRow(grnId) {
     setCheckedGrnIds((current) => {
@@ -188,12 +247,19 @@ export default function SettlementInvoicePage() {
         tally_invoice_number: header.tally_invoice_number,
         tally_invoice_date: header.tally_invoice_date,
         posting_date: header.posting_date || header.tally_invoice_date,
-        invoice_quantity: invoiceQtyNumber,
-        rate_per_uom: Number(header.rate_per_uom),
+        lines: lines.map((line) => ({
+          material_id: line.id,
+          invoice_quantity: line.input.invoice_quantity,
+          rate_per_uom: line.input.rate_per_uom,
+          gst_rate: line.input.gst_rate ?? "",
+        })),
+        freight_amount: header.has_freight ? header.freight_amount : "",
+        freight_gst_rate: header.has_freight && header.freight_has_gst ? header.freight_gst_rate || "0" : "",
+        freight_gst_treatment: header.has_freight && header.freight_has_gst ? header.freight_gst_treatment : "",
+        round_off: header.round_off,
         currency_code: header.currency_code,
         freight_term: header.freight_term || null,
         payment_term_id: header.payment_term_id || null,
-        gst_rate: header.gst_rate === "" ? null : Number(header.gst_rate),
         gst_treatment: header.gst_treatment,
         sending_cost_center_id: header.sending_cost_center_id || null,
         receiving_cost_center_id: receivingCostCenterId || null,
@@ -204,7 +270,7 @@ export default function SettlementInvoicePage() {
         remarks: header.remarks || null,
       });
       setNotice(`Settlement Invoice created — Tally Invoice ${result.tally_invoice_number}.`);
-      setCheckedGrnIds(new Set());
+      clearSelection();
       setHeader(initialHeader());
       await queryClient.invalidateQueries({ queryKey: ["po12-settlement-pending", effectiveCompanyId] });
       await queryClient.invalidateQueries({ queryKey: ["po12-crcp-discrepancy", effectiveCompanyId] });
@@ -255,6 +321,7 @@ export default function SettlementInvoicePage() {
         <input
           type="checkbox"
           checked={checkedGrnIds.has(row.grn_id)}
+          disabled={!materialIds.has(row.material_id)}
           onChange={() => toggleRow(row.grn_id)}
         />
       ),
@@ -296,7 +363,7 @@ export default function SettlementInvoicePage() {
               Settled
             </button>
             {activeTab === "pending" ? (
-              <TransactionCompanySelector runtimeContext={runtimeContext} value={companyId} onChange={(id) => { setCompanyId(id); setCheckedGrnIds(new Set()); }} label="Bill-To Company" />
+              <TransactionCompanySelector runtimeContext={runtimeContext} value={companyId} onChange={(id) => { setCompanyId(id); clearSelection(); }} label="Bill-To Company" />
             ) : null}
           </div>
         ),
@@ -323,18 +390,6 @@ export default function SettlementInvoicePage() {
                 <input type="date" value={header.posting_date} onChange={(event) => setHeader((current) => ({ ...current, posting_date: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]" />
               </label>
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
-                {`Invoice Quantity${settlementUom ? ` (${settlementUom})` : ""}`}
-                <input type="number" value={header.invoice_quantity} onChange={(event) => setHeader((current) => ({ ...current, invoice_quantity: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]" />
-              </label>
-              <label className="grid gap-1 text-[11px] font-medium text-slate-600">
-                {`Running Total (checked rows${settlementUom ? `, ${settlementUom}` : ""})`}
-                <input readOnly value={mixedUom ? `Mixed UoM: ${settlementUoms.join(" / ")}` : formatQty(runningTotal)} className={`h-[26px] border px-2 text-[11px] ${quantityMatches ? "border-emerald-400 bg-emerald-50" : "border-rose-300 bg-rose-50"}`} />
-              </label>
-              <label className="grid gap-1 text-[11px] font-medium text-slate-600">
-                {settlementUom ? `Rate per ${settlementUom}` : "Rate per UOM"}
-                <input type="number" value={header.rate_per_uom} onChange={(event) => setHeader((current) => ({ ...current, rate_per_uom: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]" />
-              </label>
-              <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 Currency
                 <input value={header.currency_code} onChange={(event) => setHeader((current) => ({ ...current, currency_code: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]" />
               </label>
@@ -351,10 +406,6 @@ export default function SettlementInvoicePage() {
                   <option value="">—</option>
                   {(paymentTermQuery.paymentTerms ?? []).map((term) => <option key={term.id} value={term.id}>{term.name}</option>)}
                 </select>
-              </label>
-              <label className="grid gap-1 text-[11px] font-medium text-slate-600">
-                GST Rate
-                <input type="number" value={header.gst_rate} onChange={(event) => setHeader((current) => ({ ...current, gst_rate: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]" />
               </label>
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 GST Treatment
@@ -400,6 +451,82 @@ export default function SettlementInvoicePage() {
                   </label>
                 </>
               ) : null}
+              <div className="col-span-full grid gap-2 border-t border-slate-200 pt-2">
+                <details className="w-fit">
+                  <summary className="cursor-pointer border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-slate-700">
+                    {`Materials (${materialIds.size} selected)`}
+                  </summary>
+                  <div className="max-h-48 overflow-auto border border-slate-300 bg-white p-2">
+                    {materialOptions.map(([id, name]) => (
+                      <label key={id} className="flex items-center gap-2 py-0.5 text-[11px] text-slate-700">
+                        <input type="checkbox" checked={materialIds.has(id)} onChange={() => toggleMaterial(id)} />
+                        {name}
+                      </label>
+                    ))}
+                  </div>
+                </details>
+                {lines.length > 0 ? (
+                  <table className="w-full text-[11px] [&_td]:border [&_td]:border-slate-200 [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-slate-200 [&_th]:px-2 [&_th]:py-1">
+                    <thead className="bg-slate-50 text-slate-600">
+                      <tr><th className="text-left">Material</th><th>GRN Qty</th><th>Invoice Qty</th><th>Rate</th><th>GST %</th><th>Taxable</th><th>GST</th></tr>
+                    </thead>
+                    <tbody>
+                      {lines.map((line) => (
+                        <tr key={line.id}>
+                          <td>{line.name}</td>
+                          <td className="text-right">{line.uoms.length > 1 ? `Mixed UoM: ${line.uoms.join(" / ")}` : `${formatQty(line.quantity)} ${line.uoms[0] ?? ""} (${line.rows.length})`}</td>
+                          <td><input type="number" value={line.input.invoice_quantity ?? ""} onChange={(event) => setLine(line.id, "invoice_quantity", event.target.value)} className={`${INPUT_CLASS} w-full ${line.matches ? "border-emerald-400 bg-emerald-50" : "border-rose-300 bg-rose-50"}`} /></td>
+                          <td><input type="number" value={line.input.rate_per_uom ?? ""} onChange={(event) => setLine(line.id, "rate_per_uom", event.target.value)} className={`${INPUT_CLASS} w-full`} /></td>
+                          <td><input type="number" value={line.input.gst_rate ?? ""} onChange={(event) => setLine(line.id, "gst_rate", event.target.value)} className={`${INPUT_CLASS} w-full`} /></td>
+                          <td className="text-right">{formatAmount(line.taxable)}</td>
+                          <td className="text-right">{formatAmount(line.gst)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : null}
+                <div className="flex flex-wrap items-end gap-3 text-[11px] font-medium text-slate-600">
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={header.has_freight} onChange={(event) => setHeader((current) => ({ ...current, has_freight: event.target.checked }))} />
+                    Freight on invoice
+                  </label>
+                  {header.has_freight ? (
+                    <>
+                      <label className="grid gap-1">Freight Amount<input type="number" value={header.freight_amount} onChange={(event) => setHeader((current) => ({ ...current, freight_amount: event.target.value }))} className={INPUT_CLASS} /></label>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={header.freight_has_gst} onChange={(event) => setHeader((current) => ({ ...current, freight_has_gst: event.target.checked }))} />
+                        GST on freight
+                      </label>
+                      {header.freight_has_gst ? (
+                        <>
+                          <label className="grid gap-1">Freight GST %<input type="number" value={header.freight_gst_rate} onChange={(event) => setHeader((current) => ({ ...current, freight_gst_rate: event.target.value }))} className={INPUT_CLASS} /></label>
+                          <label className="grid gap-1">
+                            Freight GST Treatment
+                            <select value={header.freight_gst_treatment} onChange={(event) => setHeader((current) => ({ ...current, freight_gst_treatment: event.target.value }))} className={INPUT_CLASS}>
+                              {GST_TREATMENT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                            </select>
+                          </label>
+                        </>
+                      ) : null}
+                    </>
+                  ) : null}
+                  <label className="grid gap-1">Round Off (+/-)<input type="number" value={header.round_off} onChange={(event) => setHeader((current) => ({ ...current, round_off: event.target.value }))} className={INPUT_CLASS} /></label>
+                </div>
+                {lines.length > 0 ? (
+                  <div className="flex flex-wrap justify-end gap-4 text-[11px] text-slate-600">
+                    <span>Material <strong>{formatAmount(taxableTotal)}</strong></span>
+                    {header.has_freight ? <span>Freight <strong>{formatAmount(freight.taxable)}</strong></span> : null}
+                    <span>GST <strong>{formatAmount(gstTotal)}</strong></span>
+                    <span className="text-sm text-slate-900">Invoice Total <strong>{formatAmount(invoiceTotal)}</strong></span>
+                  </div>
+                ) : null}
+                {checkedRows.length > 0 ? (
+                  <div className={`text-[11px] ${receiverId ? "text-slate-500" : "text-rose-600"}`}>
+                    {`${checkedRows.length} selected${hiddenCount ? `, ${hiddenCount} hidden by filter` : ""}`}
+                    {receiverId ? "" : " — rows must share one receiver company"}
+                  </div>
+                ) : null}
+              </div>
               <div className="col-span-full flex items-center justify-end">
                 <button
                   type="button"
@@ -416,6 +543,7 @@ export default function SettlementInvoicePage() {
               rows={pendingRows}
               rowKey={(row) => row.grn_id}
               columnFilter
+              onFilteredRowsChange={(rows) => setShownIds(rows.map((row) => row.grn_id).join(","))}
               emptyMessage={pendingQuery.isLoading ? "Loading..." : "No pending CRCP discrepancy rows for this company."}
             />
 
@@ -444,9 +572,15 @@ export default function SettlementInvoicePage() {
                 <div className="grid grid-cols-2 gap-2 border border-slate-200 p-3 text-sm md:grid-cols-4">
                   <div>Settlement No.<strong className="block">{settledLookupQuery.data.invoice.settlement_number}</strong></div>
                   <div>Status<strong className="block">{settledLookupQuery.data.invoice.status}</strong></div>
-                  {/* Both figures are in the covered receipts' own UoM (e.g. MT), not the base-UoM grid quantity. */}
-                  <div>{`Invoice Qty${settledLookupQuery.data.covered_grns?.[0]?.txn_uom_code ? ` (${settledLookupQuery.data.covered_grns[0].txn_uom_code})` : ""}`}<strong className="block">{formatQty(settledLookupQuery.data.invoice.invoice_quantity)}</strong></div>
-                  <div>{settledLookupQuery.data.covered_grns?.[0]?.txn_uom_code ? `Rate per ${settledLookupQuery.data.covered_grns[0].txn_uom_code}` : "Rate per UOM"}<strong className="block">{settledLookupQuery.data.invoice.rate_per_uom}</strong></div>
+                  <div>Invoice Total<strong className="block">{formatAmount(settledLookupQuery.data.invoice.total_invoice_value)}</strong></div>
+                  <div>GST<strong className="block">{formatAmount(settledLookupQuery.data.invoice.gst_amount)}</strong></div>
+                </div>
+                <div className="border border-slate-200 p-3 text-[11px]">
+                  {(settledLookupQuery.data.lines ?? []).map((line) => (
+                    <div key={line.id}>{`${line.material_name ?? "—"} — ${formatQty(line.quantity)} ${line.uom_code ?? ""} × ${line.rate_per_uom} · GST ${line.gst_rate}% · ${formatAmount(line.taxable_value)}`}</div>
+                  ))}
+                  {settledLookupQuery.data.invoice.freight_amount != null ? <div>{`Freight ${formatAmount(settledLookupQuery.data.invoice.freight_taxable_value)} · GST ${formatAmount(settledLookupQuery.data.invoice.freight_gst_amount)}`}</div> : null}
+                  {Number(settledLookupQuery.data.invoice.round_off) ? <div>{`Round Off ${formatAmount(settledLookupQuery.data.invoice.round_off)}`}</div> : null}
                 </div>
                 <ErpDenseGrid
                   columns={settledColumns}

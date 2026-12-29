@@ -1659,6 +1659,19 @@ because they carry the invoice numbers.
 Inclusive means the rate already contains GST. Pending lists only rows the selected company is Bill-To for.
 A settled GRN cannot be split. The same Tally Invoice Number + Date cannot be used twice by one Bill-To.
 
+**Material-wise Settlement Invoice (business owner, 2026-12-29 — replaces the single header rate and
+the GRN-wise print lines).**
+- A material multi-select (options = materials in the Pending list) gates the ticks: only rows of a picked
+  material can be ticked; removing a material unticks its rows. Only ticked rows count, never filtered ones.
+- One block per picked material: Qty (sum of ticked GRNs), Invoice Qty typed from the Tally invoice (must
+  match), Rate, GST %. Materials may carry different GST rates. GST Inclusive/Exclusive stays invoice-level
+  for material rates; GST type is derived.
+- Freight is optional (a separate amount on the invoice). The user decides whether it carries GST, at what %,
+  and Inclusive or Exclusive.
+- Round off: a manual +/- amount. Total = material taxable + GST + freight + freight GST + round off.
+- Stored in `settlement_invoice_line` (one row per material) and computed by `create_settlement_invoice()`.
+  Print shows one line per material, a freight line and the round off.
+
 **Settlement (Leg 2 Invoice) — a separate button inside Tab 1, reached from a Pending-status
 Discrepancy row — Final Design: ✅ LOCKED 2026-10-04 (business owner + design session).**
 - **One page, two tabs — "Pending" (create) and "Settled" (view + reverse)** — same shape as

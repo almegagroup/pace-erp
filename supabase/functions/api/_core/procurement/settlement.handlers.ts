@@ -19,7 +19,6 @@ import { errorResponse, okResponse } from "../response.ts";
 import { assertCompanyScope } from "../../_shared/companyScope.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
 import { fetchCrcpDiscrepancyRows, requireCrcpWriteAccess } from "./crcp_discrepancy.handlers.ts";
-import { settlementTax } from "./po12_math.ts";
 import { deriveSalesInvoiceGstType } from "./sales_order.handlers.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -64,6 +63,9 @@ const RPC_ERROR_STATUS: Record<string, number> = {
   SETTLEMENT_NOT_A_DISCREPANCY: 400,
   SETTLEMENT_QUANTITY_MISMATCH: 409,
   SETTLEMENT_GRN_NOT_POSTED: 409,
+  SETTLEMENT_LINES_MISMATCH: 409,
+  SETTLEMENT_MIXED_UOM: 400,
+  SETTLEMENT_INVALID_AMOUNTS: 400,
   SETTLEMENT_NOT_FOUND: 404,
   SETTLEMENT_NOT_REVERSIBLE: 409,
 };
@@ -111,6 +113,19 @@ async function fetchStateNames(companyIds: string[]): Promise<Map<string, string
   const rows = await fetchInChunks<JsonRecord>(companyIds, (chunk) =>
     serviceRoleClient.schema("erp_master").from("companies").select("id, state_name").in("id", chunk));
   return new Map(rows.map((row) => [String(row.id), toTrimmedString(row.state_name)]));
+}
+
+// The invoice's material-wise lines with material names resolved.
+async function fetchSettlementLines(settlementInvoiceId: string): Promise<JsonRecord[]> {
+  const { data, error } = await serviceRoleClient
+    .schema("erp_procurement").from("settlement_invoice_line")
+    .select("*").eq("settlement_invoice_id", settlementInvoiceId).order("line_number", { ascending: true });
+  if (error) throw new Error("SETTLEMENT_LINES_READ_FAILED");
+  const lines = (data ?? []) as JsonRecord[];
+  const materials = await fetchInChunks<JsonRecord>(collectIds(lines, "material_id"), (chunk) =>
+    serviceRoleClient.schema("erp_master").from("material_master").select("id, material_name").in("id", chunk));
+  const names = new Map(materials.map((row) => [String(row.id), row.material_name]));
+  return lines.map((line) => ({ ...line, material_name: names.get(String(line.material_id)) ?? null }));
 }
 
 export async function listSettlementPendingHandler(
@@ -186,43 +201,45 @@ export async function createSettlementInvoiceHandler(
     const forbidden = await requireCrcpWriteAccess(req, ctx, billTo, "WRITE");
     if (forbidden) return forbidden;
 
-    const invoiceQuantity = Number(body.invoice_quantity);
-    const ratePerUom = Number(body.rate_per_uom);
-    if (!Number.isFinite(invoiceQuantity) || invoiceQuantity <= 0 || !Number.isFinite(ratePerUom)) {
-      return settlementErrorResponse(req, ctx, "SETTLEMENT_INVALID_AMOUNTS", 400, "Invoice Quantity and Rate per UOM are required.");
+    const lines = Array.isArray(body.lines) ? body.lines as JsonRecord[] : [];
+    if (lines.length === 0) {
+      return settlementErrorResponse(req, ctx, "SETTLEMENT_INVALID_AMOUNTS", 400, "Invoice Quantity and Rate are required for every material.");
     }
-
-    const gstRate = body.gst_rate != null ? Number(body.gst_rate) : null;
-    const gstTreatment = toTrimmedString(body.gst_treatment) || null;
     const states = await fetchStateNames([billTo, actualReceiver]);
-    const gstType = deriveSalesInvoiceGstType(states.get(billTo) ?? null, states.get(actualReceiver) ?? null);
-    const gstAmount = gstRate == null
-      ? null
-      : Math.round(settlementTax(invoiceQuantity, ratePerUom, gstRate, gstTreatment).gstAmount * 100) / 100;
 
+    // Quantities are matched and every amount is computed inside the function;
+    // the browser's own totals are a preview only.
     const { data, error } = await serviceRoleClient
       .schema("erp_procurement")
       .rpc("create_settlement_invoice", {
+        p_header: {
+          tally_invoice_number: toTrimmedString(body.tally_invoice_number),
+          tally_invoice_date: toTrimmedString(body.tally_invoice_date),
+          posting_date: toTrimmedString(body.posting_date),
+          currency_code: toTrimmedString(body.currency_code),
+          freight_term: toTrimmedString(body.freight_term),
+          payment_term_id: toTrimmedString(body.payment_term_id),
+          gst_treatment: toTrimmedString(body.gst_treatment),
+          gst_type: deriveSalesInvoiceGstType(states.get(billTo) ?? null, states.get(actualReceiver) ?? null),
+          sending_cost_center_id: toTrimmedString(body.sending_cost_center_id),
+          receiving_cost_center_id: toTrimmedString(body.receiving_cost_center_id),
+          has_rebate: body.has_rebate === true,
+          rebate_rate: toTrimmedString(body.rebate_rate),
+          rebate_rate_uom_basis: toTrimmedString(body.rebate_rate_uom_basis),
+          rebate_remarks: toTrimmedString(body.rebate_remarks),
+          remarks: toTrimmedString(body.remarks),
+          freight_amount: toTrimmedString(body.freight_amount),
+          freight_gst_rate: toTrimmedString(body.freight_gst_rate),
+          freight_gst_treatment: toTrimmedString(body.freight_gst_treatment),
+          round_off: toTrimmedString(body.round_off),
+        },
         p_grn_ids: grnIds,
-        p_tally_invoice_number: toTrimmedString(body.tally_invoice_number),
-        p_tally_invoice_date: toTrimmedString(body.tally_invoice_date),
-        p_posting_date: toTrimmedString(body.posting_date) || toTrimmedString(body.tally_invoice_date),
-        p_invoice_quantity: invoiceQuantity,
-        p_rate_per_uom: ratePerUom,
-        p_currency_code: toTrimmedString(body.currency_code) || "INR",
-        p_freight_term: toTrimmedString(body.freight_term) || null,
-        p_payment_term_id: toTrimmedString(body.payment_term_id) || null,
-        p_gst_rate: gstRate,
-        p_gst_treatment: gstTreatment,
-        p_gst_type: gstType,
-        p_gst_amount: gstAmount,
-        p_sending_cost_center_id: toTrimmedString(body.sending_cost_center_id) || null,
-        p_receiving_cost_center_id: toTrimmedString(body.receiving_cost_center_id) || null,
-        p_has_rebate: body.has_rebate === true,
-        p_rebate_rate: body.rebate_rate != null ? Number(body.rebate_rate) : null,
-        p_rebate_rate_uom_basis: toTrimmedString(body.rebate_rate_uom_basis) || null,
-        p_rebate_remarks: toTrimmedString(body.rebate_remarks) || null,
-        p_remarks: toTrimmedString(body.remarks) || null,
+        p_lines: lines.map((line) => ({
+          material_id: toTrimmedString(line.material_id),
+          invoice_quantity: toTrimmedString(line.invoice_quantity),
+          rate_per_uom: toTrimmedString(line.rate_per_uom),
+          gst_rate: toTrimmedString(line.gst_rate),
+        })),
         p_actor: ctx.auth_user_id,
       });
 
@@ -296,7 +313,7 @@ export async function getSettlementByTallyInvoiceHandler(
       settlement_invoice_id: invoice.id,
     });
 
-    return okResponse({ invoice, covered_grns: coveredRows }, ctx.request_id, req);
+    return okResponse({ invoice, lines: await fetchSettlementLines(String(invoice.id)), covered_grns: coveredRows }, ctx.request_id, req);
   } catch (error) {
     const code = error instanceof Error ? error.message : "SETTLEMENT_LOOKUP_FAILED";
     return settlementErrorResponse(req, ctx, code, 500, code);
@@ -383,56 +400,56 @@ export async function getSettlementPrintDataHandler(
       }
     }
 
-    const [{ data: sellerCompany }, { data: buyerCompany }, { data: coveredGrns }, { data: paymentTerm }] = await Promise.all([
+    const [{ data: sellerCompany }, { data: buyerCompany }, invoiceLines, { data: paymentTerm }] = await Promise.all([
       serviceRoleClient.schema("erp_master").from("companies")
         .select("company_code, company_name, full_address, gst_number, state_name")
         .eq("id", String(invoice.bill_to_company_id)).maybeSingle(),
       serviceRoleClient.schema("erp_master").from("companies")
         .select("company_code, company_name, full_address, gst_number, state_name")
         .eq("id", String(invoice.actual_receiver_company_id)).maybeSingle(),
-      serviceRoleClient.schema("erp_procurement").from("goods_receipt")
-        .select("id, grn_number, material_id, received_qty, uom_code, hsn_code, batch_lot_number")
-        .eq("settlement_invoice_id", settlementInvoiceId),
+      fetchSettlementLines(settlementInvoiceId),
       invoice.payment_term_id
         ? serviceRoleClient.schema("erp_master").from("payment_terms_master")
           .select("name").eq("id", String(invoice.payment_term_id)).maybeSingle()
         : Promise.resolve({ data: null }),
     ]);
 
-    const grnRows = (coveredGrns ?? []) as JsonRecord[];
-    const materialIds = collectIds(grnRows, "material_id");
-    const materials = materialIds.length > 0
-      ? await fetchInChunks<JsonRecord>(materialIds, (chunk) =>
-        serviceRoleClient.schema("erp_master").from("material_master")
-          .select("id, material_name, base_uom_code").in("id", chunk))
-      : [];
-    const materialMap = new Map(materials.map((row) => [String(row.id), row]));
-
-    const gstRate = invoice.gst_rate != null ? Number(invoice.gst_rate) : 0;
     const gstType = invoice.gst_type === "IGST" ? "IGST" : "CGST_SGST";
-    const rate = Number(invoice.rate_per_uom ?? 0);
-    const lines = grnRows.map((row) => {
-      const material = materialMap.get(String(row.material_id));
-      const quantity = Number(row.received_qty ?? 0);
-      const { taxableRate, taxableValue, gstAmount } = settlementTax(quantity, rate, gstRate, invoice.gst_treatment);
+    const taxSplit = (gstAmount: number) => ({
+      cgst_amount: gstType === "CGST_SGST" ? gstAmount / 2 : 0,
+      sgst_amount: gstType === "CGST_SGST" ? gstAmount / 2 : 0,
+      igst_amount: gstType === "IGST" ? gstAmount : 0,
+    });
+    const lines: JsonRecord[] = invoiceLines.map((line) => {
+      const quantity = Number(line.quantity ?? 0);
+      const taxableValue = Number(line.taxable_value ?? 0);
       return {
-        id: row.id,
-        document_name: material?.material_name ?? null,
-        material_name: material?.material_name ?? null,
-        batch_number: row.batch_lot_number ?? null,
-        hsn_code: row.hsn_code ?? null,
+        id: line.id,
+        document_name: line.material_name,
+        material_name: line.material_name,
+        hsn_code: line.hsn_code ?? null,
         quantity,
-        rate: taxableRate,
-        uom_code: row.uom_code ?? material?.base_uom_code ?? null,
+        rate: quantity ? taxableValue / quantity : 0,
+        uom_code: line.uom_code ?? null,
         taxable_value: taxableValue,
-        gst_rate: gstRate,
-        cgst_amount: gstType === "CGST_SGST" ? gstAmount / 2 : 0,
-        sgst_amount: gstType === "CGST_SGST" ? gstAmount / 2 : 0,
-        igst_amount: gstType === "IGST" ? gstAmount : 0,
+        gst_rate: Number(line.gst_rate ?? 0),
+        ...taxSplit(Number(line.gst_amount ?? 0)),
       };
     });
-    const totalGstAmount = lines.reduce((sum, line) => sum + line.cgst_amount + line.sgst_amount + line.igst_amount, 0);
-    const totalInvoiceValue = lines.reduce((sum, line) => sum + line.taxable_value, 0) + totalGstAmount;
+    if (invoice.freight_amount != null) {
+      lines.push({
+        id: "freight",
+        document_name: "Freight",
+        material_name: "Freight",
+        hsn_code: null,
+        quantity: null,
+        rate: null,
+        uom_code: null,
+        taxable_value: Number(invoice.freight_taxable_value ?? 0),
+        gst_rate: Number(invoice.freight_gst_rate ?? 0),
+        ...taxSplit(Number(invoice.freight_gst_amount ?? 0)),
+      });
+    }
 
     return okResponse({
       tally_invoice_number: invoice.tally_invoice_number,
@@ -462,8 +479,9 @@ export async function getSettlementPrintDataHandler(
         dc_date: invoice.posting_date,
       },
       lines,
-      total_gst_amount: totalGstAmount,
-      total_invoice_value: totalInvoiceValue,
+      round_off: Number(invoice.round_off ?? 0),
+      total_gst_amount: Number(invoice.gst_amount ?? 0),
+      total_invoice_value: Number(invoice.total_invoice_value ?? 0),
     }, ctx.request_id, req);
   } catch (error) {
     const code = error instanceof Error ? error.message : "SETTLEMENT_PRINT_DATA_FAILED";

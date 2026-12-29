@@ -225,6 +225,7 @@ function buildDiscrepancyRow(
 
   return {
     grn_id: grn.id,
+    material_id: grn.material_id,
     // 1. CRCP Triangle — §8A, never a raw UUID.
     bill_to_company_id: billToCompanyId,
     bill_to_company_name: billToCompany ? `${billToCompany.company_code} — ${billToCompany.company_name}` : null,
