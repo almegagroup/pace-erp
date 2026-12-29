@@ -48,6 +48,18 @@ function joined(values: unknown[]): string {
   return uniqueValues(values).join("\n");
 }
 
+// The rate as it was entered on the SO/STO (per BAG/BBL/CTN/KG, or a fixed
+// amount) -- what the Tally invoice shows. `rate` is the derived per-base-UoM
+// figure and is only the fallback for lines that carry no entered rate.
+function enteredRate(line: JsonRecord): number {
+  return rounded(numberValue(line.display_rate ?? line.rate), 6);
+}
+
+function enteredRateUom(line: JsonRecord): string {
+  if (upperValue(line.display_rate_basis) === "FIXED") return "FIXED";
+  return textValue(line.display_rate == null ? line.uom_code : (line.display_uom_code || line.uom_code));
+}
+
 function parseList(url: URL, name: string): string[] {
   return uniqueValues(url.searchParams.getAll(name).flatMap((value) => value.split(",")));
 }
@@ -133,7 +145,7 @@ export async function getDispatchReportHandler(
     const invoiceIds = invoices.map((row) => textValue(row.id));
     const invoiceLines = await fetchInChunks<JsonRecord>(invoiceIds, (chunk) => serviceRoleClient
       .schema("erp_procurement").from("sales_invoice_line")
-      .select("id, invoice_id, line_number, so_line_id, dc_line_id, material_id, quantity, uom_code, taxable_value, cgst_amount, sgst_amount, igst_amount, line_total, pack_qty, pack_uom_code")
+      .select("id, invoice_id, line_number, so_line_id, dc_line_id, material_id, quantity, uom_code, taxable_value, cgst_amount, sgst_amount, igst_amount, line_total, pack_qty, pack_uom_code, rate, display_rate, display_rate_basis, display_uom_code")
       .in("invoice_id", chunk), 50);
 
     const dcLineIds = uniqueValues(invoiceLines.map((row) => row.dc_line_id));
@@ -425,7 +437,11 @@ export async function getDispatchReportHandler(
         so_stroke_entries: soStrokeEntries,
         actual_stroke: joined(lineDetails.map((entry) => entry.actualStroke)),
         item_category: textValue(material.material_category),
-        taxable: rounded(lines.reduce((sum, line) => sum + numberValue(line.taxable_value), 0)),
+        // One row can merge several invoice lines of the same item; show the
+      // number when they agree, otherwise every distinct rate.
+      rate: new Set(lines.map(enteredRate)).size === 1 ? enteredRate(lines[0]) : joined(lines.map(enteredRate)),
+      rate_uom: joined(lines.map(enteredRateUom)),
+      taxable: rounded(lines.reduce((sum, line) => sum + numberValue(line.taxable_value), 0)),
         cgst: rounded(lines.reduce((sum, line) => sum + numberValue(line.cgst_amount), 0)),
         sgst: rounded(lines.reduce((sum, line) => sum + numberValue(line.sgst_amount), 0)),
         igst: rounded(lines.reduce((sum, line) => sum + numberValue(line.igst_amount), 0)),

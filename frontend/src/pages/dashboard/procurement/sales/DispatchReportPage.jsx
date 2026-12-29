@@ -52,6 +52,12 @@ function formatMoney(value) {
   return Number.isFinite(amount) ? amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—";
 }
 
+// A merged row whose lines carry different rates arrives as text, not a number.
+function formatRate(value) {
+  if (typeof value !== "number") return value ? <span className="whitespace-pre-line">{value}</span> : "—";
+  return value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+}
+
 function dateSpanTooWide(dateFrom, dateTo) {
   if (!dateFrom || !dateTo) return false;
   const from = new Date(`${dateFrom}T00:00:00.000Z`);
@@ -147,6 +153,8 @@ const GRID_COLUMNS = [
   { key: "pack_uom", label: "Pack UOM", width: "80px", render: (r) => r.pack_uom || "—" },
   { key: "base_qty", label: "Base Qty", align: "right", width: "100px", render: (r) => formatQty(r.base_qty), excelValue: (r) => Number(r.base_qty ?? 0), numFmt: "0.000" },
   { key: "base_uom", label: "Base UOM", width: "80px", render: (r) => r.base_uom || "—" },
+  { key: "rate", label: "Rate", align: "right", width: "100px", render: (r) => formatRate(r.rate), excelValue: (r) => (typeof r.rate === "number" ? r.rate : String(r.rate ?? "")), numFmt: "0.00##" },
+  { key: "rate_uom", label: "Rate UoM", width: "90px", render: (r) => r.rate_uom || "—" },
   { key: "taxable", label: "Taxable", align: "right", width: "100px", render: (r) => formatMoney(r.taxable), excelValue: (r) => Number(r.taxable ?? 0), numFmt: "0.00" },
   { key: "cgst", label: "CGST", align: "right", width: "90px", render: (r) => formatMoney(r.cgst), excelValue: (r) => Number(r.cgst ?? 0), numFmt: "0.00" },
   { key: "sgst", label: "SGST", align: "right", width: "90px", render: (r) => formatMoney(r.sgst), excelValue: (r) => Number(r.sgst ?? 0), numFmt: "0.00" },
