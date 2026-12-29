@@ -2783,7 +2783,7 @@
         "fn": "listAC01GRNs",
         "method": "GET",
         "path": "/api/procurement/ac01/grns",
-        "resourceCode": "ACC_GRN_LANDED_COST",
+        "resourceCode": "PROC_IV_LIST",
         "action": "VIEW",
         "skipAcl": false
       },
@@ -2791,7 +2791,7 @@
         "fn": "getAC01GRN",
         "method": "GET",
         "path": "/api/procurement/ac01/grns/${encodeURIComponent(grnId)}",
-        "resourceCode": "ACC_GRN_LANDED_COST",
+        "resourceCode": "PROC_IV_LIST",
         "action": "VIEW",
         "skipAcl": false
       },
@@ -2799,7 +2799,7 @@
         "fn": "saveAC01GRNCost",
         "method": "POST",
         "path": "/api/procurement/ac01/grns/${encodeURIComponent(grnId)}/save",
-        "resourceCode": "ACC_GRN_LANDED_COST",
+        "resourceCode": "PROC_IV_LIST",
         "action": "WRITE",
         "skipAcl": false
       },
@@ -2807,7 +2807,7 @@
         "fn": "listDeductionTypes",
         "method": "GET",
         "path": "/api/procurement/ac01/deduction-types",
-        "resourceCode": "ACC_GRN_LANDED_COST",
+        "resourceCode": "PROC_IV_LIST",
         "action": "VIEW",
         "skipAcl": false
       },
@@ -2815,7 +2815,7 @@
         "fn": "createDeductionType",
         "method": "POST",
         "path": "/api/procurement/ac01/deduction-types",
-        "resourceCode": "ACC_GRN_LANDED_COST",
+        "resourceCode": "PROC_IV_LIST",
         "action": "WRITE",
         "skipAcl": false
       }
