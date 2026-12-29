@@ -832,7 +832,7 @@ export default function AC01Page({ readOnly = false, initialGrnId = null }) {
     setSaving(true);
     setError("");
     try {
-      await saveAC01GRNCost(selectedGrnId, {
+      const saved = await saveAC01GRNCost(selectedGrnId, {
         confirmed_rate: draft.confirmed_rate === "" ? null : Number(draft.confirmed_rate) / (fxRateForSave || 1),
         exchange_rate: fxRateForSave > 0 && String(grnDetailQuery.data?.po_currency_code ?? "INR").toUpperCase() !== "INR" ? fxRateForSave : null,
         last_mile_transporter_id: draft.last_mile_transporter_id || null,
@@ -884,6 +884,9 @@ export default function AC01Page({ readOnly = false, initialGrnId = null }) {
         queryClient.invalidateQueries({ queryKey: ["ac01", "grn", selectedGrnId] }),
       ]);
       closeDrawer();
+      if (saved?.valuation_cascade_failures > 0) {
+        setError(`Saved. ${saved.valuation_cascade_failures} later-stage stock rate(s) not updated.`);
+      }
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "AC01_SAVE_FAILED");
     } finally {

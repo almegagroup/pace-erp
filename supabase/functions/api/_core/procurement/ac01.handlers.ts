@@ -1469,7 +1469,7 @@ export async function saveAC01GRNCostHandler(
     const body = await parseBody(req);
 
     const { data: grn, error: grnError } = await serviceRoleClient
-      .schema("erp_procurement").from("goods_receipt").select("id, company_id, status, gst_pct, po_id, sto_id").eq("id", grnId).single();
+      .schema("erp_procurement").from("goods_receipt").select("id, company_id, status, gst_pct, po_id, sto_id, stock_ledger_id").eq("id", grnId).single();
     if (grnError || !grn) {
       return ac01ErrorResponse(req, ctx, "AC01_GRN_NOT_FOUND", 404, "GRN not found.");
     }
@@ -1575,15 +1575,27 @@ export async function saveAC01GRNCostHandler(
     const splitValuation = (data as JsonRecord | null)?.split_source_valuation as JsonRecord | undefined;
     const sourceLedgerId = toTrimmedString(splitValuation?.source_stock_ledger_id);
     const sourceRate = Number(splitValuation?.valuation_rate);
-    if (sourceLedgerId && Number.isFinite(sourceRate) && sourceRate >= 0) {
-      await cascadeRecalculate(
-        [{ ledgerId: sourceLedgerId, newRate: sourceRate }],
-        ctx.auth_user_id,
-        toTrimmedString(body.reason) || "AC01 commercial split valuation cascade",
-      );
+    // The RPC revalues only the stock the receipt went into (QA stock for most
+    // RM/PM); the cascade carries the new rate on to QA release, production, FG.
+    const isSplit = Boolean(sourceLedgerId);
+    const rootLedgerId = isSplit ? sourceLedgerId : toTrimmedString((grn as JsonRecord).stock_ledger_id);
+    const rootRate = isSplit ? sourceRate : Number((data as JsonRecord | null)?.landed_cost_per_unit);
+    let cascadeFailures = 0;
+    if ((isSplit || (data as JsonRecord | null)?.recalculated === true) && rootLedgerId && Number.isFinite(rootRate) && rootRate >= 0) {
+      try {
+        const steps = await cascadeRecalculate(
+          [{ ledgerId: rootLedgerId, newRate: rootRate }],
+          ctx.auth_user_id,
+          toTrimmedString(body.reason) || "AC01 valuation cascade",
+        );
+        cascadeFailures = steps.filter((step) => !step.ok).length;
+      } catch {
+        // The AC01 save itself is already committed -- report, never fail it.
+        cascadeFailures = 1;
+      }
     }
 
-    return okResponse(data, ctx.request_id, req);
+    return okResponse({ ...(data as JsonRecord), valuation_cascade_failures: cascadeFailures }, ctx.request_id, req);
   } catch (error) {
     const code = error instanceof Error ? error.message : "AC01_SAVE_FAILED";
     return ac01ErrorResponse(req, ctx, code, code === "COMPANY_SCOPE_VIOLATION" ? 403 : 500, code);

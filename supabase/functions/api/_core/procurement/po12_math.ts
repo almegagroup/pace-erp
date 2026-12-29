@@ -28,3 +28,17 @@ export function computeLandedCostTotal(costLines: Row[], deductionLines: Row[], 
     .reduce((sum, line) => sum + Number(line.amount) + Number(line.round_off ?? 0), 0);
   return charges + deductions;
 }
+
+// Landed rate per base unit, the same formula save_ac01_grn_cost values stock with.
+export function landedRatePerBaseUnit(grn: Row, landedTotal: number): { rate: number } | { skip: string } {
+  const currency = String(grn.po_currency_code ?? "INR").trim().toUpperCase() || "INR";
+  const fx = currency === "INR" ? 1 : Number(grn.exchange_rate ?? 0);
+  if (!(fx > 0)) return { skip: "Exchange rate missing" };
+  const purchaseRate = Number(grn.confirmed_rate ?? grn.grn_rate ?? 0) * fx;
+  if (!(purchaseRate > 0)) return { skip: "Purchase rate pending" };
+  const qtyBase = consideredQtyBase(grn);
+  if (!(qtyBase > 0)) return { skip: "Considered quantity is 0" };
+  const perPackQty = Number(grn.per_pack_qty ?? 0);
+  const baseRate = perPackQty > 0 ? Math.round((purchaseRate / perPackQty) * 1e6) / 1e6 : purchaseRate;
+  return { rate: baseRate + landedTotal / qtyBase };
+}

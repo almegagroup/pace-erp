@@ -11,16 +11,10 @@
  *          the original mechanism lock and the 2026-10-06 Page/UI Design
  *          addendum).
  *
- * Write mechanism — append, never AC01's own save_ac01_grn_cost RPC (that
- * RPC DELETEs and reinserts a GRN's full landed_cost_line set, which would
- * silently wipe pre-existing lines). Mirrors the already-shipped CRCP Cost
- * Component Entry append pattern (crcp_discrepancy.handlers.ts's
- * createCrcpCostComponentHandler) — reuse the GRN's existing landed_cost
- * header, insert new line(s) at the next line_number, recompute total_cost.
- * Same known scope limit as that existing path: this does not recompute
- * landed_cost_per_unit or call erp_inventory.recalculate_valuation_at_row —
- * valuation catches up the next time someone opens that GRN in AC01 and
- * saves (which reads these appended lines back and runs the full RPC).
+ * Write mechanism — never AC01's own save_ac01_grn_cost RPC (it replaces a
+ * GRN's full line set). apply_bulk_landed_components adds / removes lines for
+ * one GRN in one transaction; the changed GRNs are then re-valued and cascaded
+ * in one pass (see revalueAppliedGrns).
  *
  * Access — per selected GRN, independently: whichever of AC01's own
  * canWriteAC01() (GRN's own company) or PO12's own canWriteCrcp() (GRN's
@@ -34,7 +28,8 @@ import type { ContextResolution } from "../../_pipeline/context.ts";
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { errorResponse, okResponse } from "../response.ts";
 import { assertCompanyScope } from "../../_shared/companyScope.ts";
-import { computeLandedCostTotal, consideredQtyBase } from "./po12_math.ts";
+import { consideredQtyBase, landedRatePerBaseUnit } from "./po12_math.ts";
+import { cascadeRecalculate, type CascadeNode } from "./opening_stock.handlers.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
 import { canWriteAC01 } from "./ac01.handlers.ts";
 import { canWriteCrcp } from "./crcp_discrepancy.handlers.ts";
@@ -112,6 +107,7 @@ type GrnPlanRow = {
   cost_lines: CostLineInput[];
   deduction_lines: DeductionLineInput[];
   bill_to_company_id: string | null;
+  removed_count: number;
 };
 
 type ForbiddenRow = { grn_id: string; grn_number: string; reason: string };
@@ -163,6 +159,10 @@ function parseDeductionLines(raw: unknown): DeductionLineInput[] {
       } as DeductionLineInput;
     })
     .filter((line): line is DeductionLineInput => line !== null);
+}
+
+function parseStringList(raw: unknown): string[] {
+  return Array.isArray(raw) ? [...new Set(raw.map(toTrimmedString).filter(Boolean))] : [];
 }
 
 // Distributes `total` across `grns` (in the given order), either Equally or
@@ -224,7 +224,10 @@ async function buildBulkComponentMapPlan(
 
   const costLineInputs = parseCostLines(body.cost_lines);
   const deductionLineInputs = parseDeductionLines(body.deduction_lines);
-  if (costLineInputs.length === 0 && deductionLineInputs.length === 0) {
+  const removeCostTypes = parseStringList(body.remove_cost_types);
+  const removeDeductionTypeIds = parseStringList(body.remove_deduction_type_ids);
+  const removing = removeCostTypes.length > 0 || removeDeductionTypeIds.length > 0;
+  if (costLineInputs.length === 0 && deductionLineInputs.length === 0 && !removing) {
     throw new Error("BULK_MAP_NO_LINES_ENTERED");
   }
 
@@ -277,6 +280,12 @@ async function buildBulkComponentMapPlan(
       }
     }
 
+    // Removing lines is an AC01 action; the PO12 CRCP path can only add.
+    if (removing && !ownCompanyAllowed) {
+      forbidden.push({ grn_id: grnId, grn_number: grnNumber, reason: "Removing components needs AC01 edit access." });
+      continue;
+    }
+
     if (!ownCompanyAllowed && !crcpAllowed) {
       forbidden.push({ grn_id: grnId, grn_number: grnNumber, reason: "No write access (neither AC01 nor PO12 CRCP path) for this GRN." });
       continue;
@@ -290,6 +299,7 @@ async function buildBulkComponentMapPlan(
       cost_lines: [],
       deduction_lines: [],
       bill_to_company_id: ownCompanyAllowed ? null : billToCompanyId,
+      removed_count: 0,
     });
   }
 
@@ -365,8 +375,11 @@ async function buildBulkComponentMapPlan(
   for (const grn of allowed) {
     const lcId = lcIdByGrnId.get(grn.grn_id);
     if (!lcId) continue;
-    const existingCost = existingCostLines.filter((row) => String(row.lc_id) === lcId);
-    const existingDeduction = existingDeductionLines.filter((row) => String(row.lc_id) === lcId);
+    const allCost = existingCostLines.filter((row) => String(row.lc_id) === lcId);
+    const allDeduction = existingDeductionLines.filter((row) => String(row.lc_id) === lcId);
+    const existingCost = allCost.filter((row) => !removeCostTypes.includes(toTrimmedString(row.cost_type)));
+    const existingDeduction = allDeduction.filter((row) => !removeDeductionTypeIds.includes(toTrimmedString(row.deduction_type_id)));
+    grn.removed_count = (allCost.length - existingCost.length) + (allDeduction.length - existingDeduction.length);
     for (const line of grn.cost_lines) {
       const match = existingCost.find((row) => toTrimmedString(row.cost_type) === line.cost_type && Number(row.amount) === line.amount);
       if (match) {
@@ -431,6 +444,7 @@ export async function previewBulkComponentMapHandler(
           grn_number: g.grn_number,
           cost_lines: g.cost_lines,
           deduction_lines: g.deduction_lines,
+          removed_count: g.removed_count,
         })),
         forbidden: plan.forbidden,
         duplicate_warnings: plan.duplicateWarnings,
@@ -444,6 +458,108 @@ export async function previewBulkComponentMapHandler(
   }
 }
 
+type ApplyResult = {
+  grn_id: string;
+  grn_number: string;
+  status: "APPLIED" | "FAILED" | "FORBIDDEN";
+  lc_id?: string;
+  total_cost?: number;
+  removed_count?: number;
+  valuation?: "UPDATED" | "SKIPPED" | "FAILED";
+  valuation_note?: string;
+};
+
+// Re-values stock for every GRN just changed: one replay per stock bucket, then
+// the normal downstream cascade. Sets each result's valuation outcome and marks
+// the landed cost POSTED only when its stock really carries the new rate.
+async function revalueAppliedGrns(results: ApplyResult[], actor: string): Promise<number> {
+  const applied = results.filter((row) => row.status === "APPLIED" && row.lc_id);
+  if (applied.length === 0) return 0;
+  const grns = await fetchInChunks<JsonRecord>(applied.map((row) => row.grn_id), (idChunk) =>
+    serviceRoleClient.schema("erp_procurement").from("goods_receipt")
+      .select("id, status, stock_ledger_id, split_source_grn_id, considered_qty, received_qty, per_pack_qty, grn_rate, confirmed_rate, exchange_rate, po_currency_code")
+      .in("id", idChunk));
+  const grnMap = new Map(grns.map((row) => [String(row.id), row]));
+  const reason = "Bulk Component Map";
+
+  const roots: CascadeNode[] = [];
+  const resultsByLedger = new Map<string, ApplyResult[]>();
+  const splitChildren = new Map<string, ApplyResult[]>();
+  const skip = (result: ApplyResult, note: string) => {
+    result.valuation = "SKIPPED";
+    result.valuation_note = note;
+  };
+
+  for (const result of applied) {
+    const grn = grnMap.get(result.grn_id);
+    if (!grn) { skip(result, "GRN not found"); continue; }
+    if (toTrimmedString(grn.status).toUpperCase() !== "POSTED") { skip(result, "GRN not posted"); continue; }
+    const sourceId = toTrimmedString(grn.split_source_grn_id);
+    if (sourceId) {
+      splitChildren.set(sourceId, [...(splitChildren.get(sourceId) ?? []), result]);
+      continue;
+    }
+    const ledgerId = toTrimmedString(grn.stock_ledger_id);
+    if (!ledgerId) { skip(result, "No stock posting"); continue; }
+    const rate = landedRatePerBaseUnit(grn, Number(result.total_cost ?? 0));
+    if ("skip" in rate) { skip(result, rate.skip); continue; }
+    roots.push({ ledgerId, newRate: rate.rate });
+    resultsByLedger.set(ledgerId, [result]);
+  }
+
+  // DEPENDENT: sequential -- two split sources can share one stock bucket.
+  for (const [sourceId, children] of splitChildren) {
+    const { data, error } = await serviceRoleClient.schema("erp_procurement")
+      .rpc("recalculate_commercial_split_valuation", { p_source_grn_id: sourceId, p_actor: actor, p_reason: reason });
+    const ledgerId = toTrimmedString((data as JsonRecord | null)?.source_stock_ledger_id);
+    if (error || !ledgerId) {
+      for (const child of children) { child.valuation = "FAILED"; child.valuation_note = error?.message ?? "Split valuation failed"; }
+      continue;
+    }
+    roots.push({ ledgerId, newRate: Number((data as JsonRecord).valuation_rate) });
+    resultsByLedger.set(ledgerId, children);
+  }
+
+  let downstreamFailures = 0;
+  if (roots.length > 0) {
+    let steps: Array<{ ledgerId: string; ok: boolean; error?: string }>;
+    try {
+      steps = await cascadeRecalculate(roots, actor, reason);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Valuation failed";
+      steps = roots.map((root) => ({ ledgerId: root.ledgerId, ok: false, error: message }));
+    }
+    // The first step for a root ledger is its own replay; later ones are downstream.
+    const seenRoots = new Set<string>();
+    for (const step of steps) {
+      const owners = resultsByLedger.get(step.ledgerId);
+      if (!owners || seenRoots.has(step.ledgerId)) {
+        if (!step.ok) downstreamFailures += 1;
+        continue;
+      }
+      seenRoots.add(step.ledgerId);
+      for (const owner of owners) {
+        owner.valuation = step.ok ? "UPDATED" : "FAILED";
+        if (!step.ok) owner.valuation_note = step.error;
+      }
+    }
+  }
+
+  const postedIds = applied.filter((row) => row.valuation === "UPDATED").map((row) => String(row.lc_id));
+  const pendingIds = applied.filter((row) => row.valuation !== "UPDATED").map((row) => String(row.lc_id));
+  for (const [ids, patch] of [
+    [postedIds, { status: "POSTED", posted_by: actor, posted_at: new Date().toISOString() }],
+    [pendingIds, { status: "DRAFT" }],
+  ] as const) {
+    for (let index = 0; index < ids.length; index += 100) {
+      const { error } = await serviceRoleClient.schema("erp_procurement").from("landed_cost")
+        .update(patch).in("id", ids.slice(index, index + 100));
+      if (error) throw new Error("BULK_MAP_LANDED_COST_STATUS_UPDATE_FAILED");
+    }
+  }
+  return downstreamFailures;
+}
+
 export async function applyBulkComponentMapHandler(
   req: Request,
   ctx: ProcurementHandlerContext,
@@ -454,126 +570,60 @@ export async function applyBulkComponentMapHandler(
       return bulkMapErrorResponse(req, ctx, "BULK_MAP_INVOICE_VERIFICATION_REQUIRED", 400, 'Check "I Verify" before applying.');
     }
     const plan = await buildBulkComponentMapPlan(ctx, body);
+    const removeCostTypes = parseStringList(body.remove_cost_types);
+    const removeDeductionTypeIds = parseStringList(body.remove_deduction_type_ids);
 
-    const results: Array<{ grn_id: string; grn_number: string; status: string; lc_id?: string; total_cost?: number }> = [
-      ...plan.forbidden.map((row) => ({ grn_id: row.grn_id, grn_number: row.grn_number, status: "FORBIDDEN" })),
-    ];
+    const results: ApplyResult[] = plan.forbidden.map((row) => ({ grn_id: row.grn_id, grn_number: row.grn_number, status: "FORBIDDEN" }));
 
-    // DEPENDENT: sequential, not Promise.all — each GRN's own landed_cost
-    // header create-or-reuse (SELECT latest -> INSERT-if-missing) is a
-    // read-then-write with no unique-constraint backstop; running many in
-    // parallel risks two concurrent calls both missing the same GRN's
-    // not-yet-committed header and creating two. Per-GRN volume here is low
-    // (~a bulk batch, not a high-frequency hot path), so sequential is cheap
-    // insurance, not a real throughput concern.
+    // DEPENDENT: sequential -- each call locks its own GRN and draws from the shared LC number series.
     for (const grn of plan.allowed) {
-      try {
-        let lcId: string | null = null;
-        const { data: existingLc } = await serviceRoleClient
-          .schema("erp_procurement").from("landed_cost")
-          .select("id").eq("grn_id", grn.grn_id).order("created_at", { ascending: false }).limit(1).maybeSingle();
-        lcId = existingLc?.id ? String(existingLc.id) : null;
-
-        if (!lcId) {
-          const { data: lcNumberData } = await serviceRoleClient
-            .schema("erp_procurement").rpc("generate_doc_number", { p_doc_type: "LC" });
-          const { data: newLc, error: lcInsertError } = await serviceRoleClient
-            .schema("erp_procurement").from("landed_cost")
-            .insert({
-              lc_number: toTrimmedString(lcNumberData) || `LC-BULK-${grn.grn_id.slice(0, 8)}-${Date.now()}`,
-              lc_date: new Date().toISOString().slice(0, 10),
-              company_id: grn.company_id,
-              grn_id: grn.grn_id,
-              status: "DRAFT",
-              itc_owner_company_id: grn.bill_to_company_id,
-              created_by: ctx.auth_user_id,
-            })
-            .select("id").single();
-          if (lcInsertError || !newLc) throw new Error("BULK_MAP_LANDED_COST_HEADER_CREATE_FAILED");
-          lcId = String(newLc.id);
-        }
-
-        const { data: lastLine } = await serviceRoleClient
-          .schema("erp_procurement").from("landed_cost_line")
-          .select("line_number").eq("lc_id", lcId).order("line_number", { ascending: false }).limit(1).maybeSingle();
-        let nextLineNumber = (Number(lastLine?.line_number) || 0) + 1;
-
-        for (const line of grn.cost_lines) {
-          const { error: insertError } = await serviceRoleClient
-            .schema("erp_procurement").from("landed_cost_line")
-            .insert({
-              lc_id: lcId,
-              line_number: nextLineNumber,
-              cost_type: line.cost_type,
-              cha_id: line.party_type === "CHA" ? line.cha_id : null,
-              bill_reference: line.bill_reference,
-              bill_date: line.bill_date,
-              description: line.description,
-              amount: line.amount,
-              entry_mode: line.entry_mode,
-              has_gst: line.has_gst,
-              gst_treatment: line.has_gst ? line.gst_treatment : null,
-              gst_rate: line.has_gst ? line.gst_rate : null,
-              party_type: line.party_type,
-            });
-          if (insertError) throw new Error("BULK_MAP_COST_LINE_INSERT_FAILED");
-          nextLineNumber += 1;
-        }
-        for (const line of grn.deduction_lines) {
-          const { error: insertError } = await serviceRoleClient
-            .schema("erp_procurement").from("landed_cost_deduction_line")
-            .insert({
-              lc_id: lcId,
-              deduction_type_id: line.deduction_type_id,
-              amount: line.amount,
-              percentage: line.percentage,
-              round_off: line.round_off,
-              in_landed: line.in_landed,
-              created_by: ctx.auth_user_id,
-              party_type: line.party_type,
-            });
-          if (insertError) throw new Error("BULK_MAP_DEDUCTION_LINE_INSERT_FAILED");
-        }
-
-        const [allCostLines, allDeductionLines] = await Promise.all([
-          serviceRoleClient.schema("erp_procurement").from("landed_cost_line").select("cost_type, amount, entry_mode, has_gst, gst_treatment, gst_rate").eq("lc_id", lcId),
-          serviceRoleClient.schema("erp_procurement").from("landed_cost_deduction_line").select("amount, round_off, in_landed").eq("lc_id", lcId),
-        ]);
-        const totalCost = computeLandedCostTotal(
-          (allCostLines.data ?? []) as JsonRecord[],
-          (allDeductionLines.data ?? []) as JsonRecord[],
-          grn.considered_qty_base,
-        );
-
-        await serviceRoleClient
-          .schema("erp_procurement").from("landed_cost")
-          .update({ total_cost: totalCost, last_updated_at: new Date().toISOString() })
-          .eq("id", lcId);
-
-        await serviceRoleClient
-          .schema("erp_procurement").from("goods_receipt")
-          .update({ invoice_verified_by: ctx.auth_user_id, invoice_verified_at: new Date().toISOString() })
-          .eq("id", grn.grn_id);
-
-        results.push({ grn_id: grn.grn_id, grn_number: grn.grn_number, status: "APPLIED", lc_id: lcId, total_cost: totalCost });
-      } catch (grnError) {
-        const code = grnError instanceof Error ? grnError.message : "BULK_MAP_APPLY_ROW_FAILED";
-        results.push({ grn_id: grn.grn_id, grn_number: grn.grn_number, status: `ERROR:${code}` });
+      const { data, error } = await serviceRoleClient.schema("erp_procurement").rpc("apply_bulk_landed_components", {
+        p_grn_id: grn.grn_id,
+        p_itc_owner_company_id: grn.bill_to_company_id,
+        p_cost_lines: grn.cost_lines.map((line) => ({
+          ...line,
+          cha_id: line.party_type === "CHA" ? line.cha_id : null,
+          gst_treatment: line.has_gst ? line.gst_treatment : null,
+          gst_rate: line.has_gst ? line.gst_rate : null,
+        })),
+        p_deduction_lines: grn.deduction_lines,
+        p_remove_cost_types: removeCostTypes,
+        p_remove_deduction_type_ids: removeDeductionTypeIds,
+        p_actor: ctx.auth_user_id,
+      });
+      const saved = data as JsonRecord | null;
+      if (error || !saved) {
+        results.push({ grn_id: grn.grn_id, grn_number: grn.grn_number, status: "FAILED" });
+        continue;
       }
+      results.push({
+        grn_id: grn.grn_id,
+        grn_number: grn.grn_number,
+        status: "APPLIED",
+        lc_id: toTrimmedString(saved.lc_id) || undefined,
+        total_cost: Number(saved.total_cost ?? 0),
+        removed_count: Number(saved.removed ?? 0),
+      });
     }
+
+    const downstreamFailures = await revalueAppliedGrns(results, ctx.auth_user_id);
 
     return okResponse(
       {
         results,
-        applied_count: results.filter((r) => r.status === "APPLIED").length,
+        applied_count: results.filter((row) => row.status === "APPLIED").length,
+        failed_count: results.filter((row) => row.status === "FAILED").length,
         forbidden_count: plan.forbidden.length,
-        duplicate_warnings: plan.duplicateWarnings,
+        removed_count: results.reduce((sum, row) => sum + (row.removed_count ?? 0), 0),
+        revalued_count: results.filter((row) => row.valuation === "UPDATED").length,
+        valuation_pending: results.filter((row) => row.valuation === "SKIPPED" || row.valuation === "FAILED"),
+        downstream_failures: downstreamFailures,
       },
       ctx.request_id,
       req,
     );
   } catch (error) {
     const code = error instanceof Error ? error.message : "BULK_MAP_APPLY_FAILED";
-    return bulkMapErrorResponse(req, ctx, code, 400, code);
+    return bulkMapErrorResponse(req, ctx, code, 500, code);
   }
 }

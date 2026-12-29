@@ -189,6 +189,8 @@ export default function BulkComponentMapPage() {
   const [selectedIds, setSelectedIds] = useState([]);
   const [costLines, setCostLines] = useState([]);
   const [deductionLines, setDeductionLines] = useState([]);
+  const [removeCostTypes, setRemoveCostTypes] = useState([]);
+  const [removeDeductionIds, setRemoveDeductionIds] = useState([]);
   const [invoiceVerified, setInvoiceVerified] = useState(false);
   const [previewData, setPreviewData] = useState(null);
   const [previewing, setPreviewing] = useState(false);
@@ -302,9 +304,28 @@ export default function BulkComponentMapPage() {
     setPreviewData(null);
   }
 
+  const removing = removeCostTypes.length > 0 || removeDeductionIds.length > 0;
+  function toggleRemove(setter, value) {
+    setter((current) => (current.includes(value) ? current.filter((x) => x !== value) : [...current, value]));
+    invalidateVerification();
+  }
+  const costTypeLabels = useMemo(
+    () => new Map([...DUTY_LINE_TYPES, ...CHARGE_COST_TYPES, ...FINANCE_LINE_TYPES].map((o) => [o.value, o.label])),
+    [],
+  );
+  function describeRemoval() {
+    const names = [
+      ...removeCostTypes.map((value) => costTypeLabels.get(value) ?? value),
+      ...removeDeductionIds.map((id) => deductionTypeOptions.find((t) => t.id === id)?.name ?? "Deduction"),
+    ];
+    return names.length ? `REMOVE: ${names.join(", ")}\n\n` : "";
+  }
+
   function buildRequestBody() {
     return {
       grn_ids: selectedIds,
+      remove_cost_types: removeCostTypes,
+      remove_deduction_type_ids: removeDeductionIds,
       cost_lines: costLines
         .filter((line) => line.amount !== "")
         .map((line) => ({
@@ -340,7 +361,7 @@ export default function BulkComponentMapPage() {
   async function handlePreview() {
     setError(""); setNotice("");
     if (selectedIds.length === 0) { setError("Select at least one GRN first."); return; }
-    if (costLines.length === 0 && deductionLines.length === 0) { setError("Add at least one cost or deduction line first."); return; }
+    if (costLines.length === 0 && deductionLines.length === 0 && !removing) { setError("Add a line, or pick a component to remove."); return; }
     setPreviewing(true);
     try {
       const result = await previewBulkComponentMap(buildRequestBody());
@@ -358,11 +379,22 @@ export default function BulkComponentMapPage() {
     if (selectedIds.length === 0) { setError("Select at least one GRN first."); return; }
     // Applying appends the same lines again every time it is run -- confirm the
     // exact GRN/material mix first so a wrong selection is caught before it writes.
-    if (!window.confirm(`Map these components onto:\n\n${describeSelection()}\n\nContinue?`)) return;
+    if (!window.confirm(`${describeRemoval()}Apply to:\n\n${describeSelection()}\n\nStock rate will be updated. Continue?`)) return;
     setApplying(true);
     try {
       const result = await applyBulkComponentMap({ ...buildRequestBody(), invoice_verified: true });
-      setNotice(`${result.applied_count} GRN${result.applied_count === 1 ? "" : "s"} mapped${result.forbidden_count ? `, ${result.forbidden_count} skipped (no write access)` : ""}.`);
+      const summary = [
+        `${result.applied_count} GRN changed`,
+        `${result.revalued_count} rate updated`,
+        result.removed_count ? `${result.removed_count} line removed` : "",
+        result.failed_count ? `${result.failed_count} failed` : "",
+        result.forbidden_count ? `${result.forbidden_count} no access` : "",
+        result.downstream_failures ? `${result.downstream_failures} later-stage rate not updated` : "",
+      ].filter(Boolean).join(" · ");
+      const pending = (result.valuation_pending ?? []).map((row) => `${row.grn_number}: ${row.valuation_note}`);
+      setNotice(`${summary}.${pending.length ? ` Rate not updated — ${pending.join("; ")}` : ""}`);
+      setRemoveCostTypes([]);
+      setRemoveDeductionIds([]);
       setSelectedIds([]);
       setCostLines([]);
       setDeductionLines([]);
@@ -590,6 +622,25 @@ export default function BulkComponentMapPage() {
           </div>
         </DrawerSection>
 
+        {origin === "AC01" ? (
+          <DrawerSection eyebrow="Remove" title="Remove from selected GRNs (add a line above to replace)">
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              {[...costTypeLabels.entries()].map(([value, label]) => (
+                <label key={value} className="flex items-center gap-1 text-[11px] text-slate-700">
+                  <input type="checkbox" checked={removeCostTypes.includes(value)} onChange={() => toggleRemove(setRemoveCostTypes, value)} />
+                  {label}
+                </label>
+              ))}
+              {deductionTypeOptions.map((type) => (
+                <label key={type.id} className="flex items-center gap-1 text-[11px] text-slate-700">
+                  <input type="checkbox" checked={removeDeductionIds.includes(type.id)} onChange={() => toggleRemove(setRemoveDeductionIds, type.id)} />
+                  Deduction: {type.name}
+                </label>
+              ))}
+            </div>
+          </DrawerSection>
+        ) : null}
+
         <DrawerSection eyebrow="Invoice Verification" title="Confirm before applying">
           <label className="flex items-center gap-2 text-sm font-semibold text-slate-800">
             <input type="checkbox" checked={invoiceVerified} onChange={(event) => setInvoiceVerified(event.target.checked)} className="h-4 w-4" />
@@ -653,12 +704,18 @@ export default function BulkComponentMapPage() {
               title={!invoiceVerified ? 'Check "I Verify" before applying.' : undefined}
               className="h-9 px-4 border border-sky-600 bg-sky-600 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
             >
-              {applying ? "Mapping…" : "Component Map"}
+              {applying ? "Applying…" : "Apply"}
             </button>
           </div>
 
           {previewData ? (
             <div className="mt-3 border border-slate-200 bg-slate-50 p-2 text-[11px] text-slate-600">
+              {removing ? (
+                <p className="font-semibold">
+                  {(previewData.allowed ?? []).reduce((sum, row) => sum + (row.removed_count ?? 0), 0)} line(s) will be removed from{" "}
+                  {(previewData.allowed ?? []).filter((row) => row.removed_count > 0).length} GRN(s).
+                </p>
+              ) : null}
               {previewData.forbidden?.length ? (
                 <p className="text-rose-700">
                   {previewData.forbidden.length} GRN{previewData.forbidden.length === 1 ? "" : "s"} have no write access (neither AC01 nor PO12) and will be skipped.
@@ -669,7 +726,7 @@ export default function BulkComponentMapPage() {
                   {duplicateWarnings.length} duplicate component+value match{duplicateWarnings.length === 1 ? "" : "es"} found — see the ⚠ marker in the grid above. Not blocked, just flagged.
                 </p>
               ) : null}
-              {!previewData.forbidden?.length && !duplicateWarnings.length ? <p>No issues found — ready to Component Map.</p> : null}
+              {!previewData.forbidden?.length && !duplicateWarnings.length ? <p>No issues found — ready to apply.</p> : null}
             </div>
           ) : null}
         </ErpSectionCard>

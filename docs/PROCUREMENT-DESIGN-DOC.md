@@ -459,6 +459,12 @@ Standard/Tanker's PO→CSN→GRN pattern. Eight distinct points raised:
    **Business owner has a solution in mind, to be described later — not designed yet, no
    assumptions made here.**
 
+**AC01 component entry — three fixes (locked 2026-12-29, business owner):**
+1. **Bulk Component Map revalues stock at once.** Supersedes the earlier "valuation catches up on the next AC01 save". Same rate formula as `save_ac01_grn_cost`; the landed cost becomes POSTED only when revaluation succeeds. Commercial-split children revalue through their source GRN. Not revalued (reported on screen): no stock posting, GRN not POSTED, purchase rate still 0, foreign-currency GRN without an exchange rate.
+2. **Every AC01 save carries the new rate downstream** (QA release, production, FG), not only for split GRNs. The cascade always uses `recalculate_valuation_at_rows`, which returns the material document id needed to cross the QA step.
+3. **Remove / replace in bulk.** Bulk Component Map (opened from AC01) can remove chosen cost/deduction types from the ticked GRNs; adding new lines in the same run replaces them. Needs AC01 write on the GRN company. Removed lines are kept in `landed_cost_line_removal_log`. Each GRN's change is one transaction.
+Not in scope: PO12 "Add Component"; revaluing the existing DRAFT landed costs (separate, one material first).
+
 ### 3.6 Scenario 6 — Phase 2 forward-compatibility note: transporter container-list upload
 
 **Business:** Future (explicitly **Phase 2**, not now) — allow uploading the transporter's

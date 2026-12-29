@@ -1731,24 +1731,6 @@ export type CascadeStepResult = {
   error?: string;
 };
 
-async function callRecalculateAtRow(
-  ledgerId: string,
-  newRate: number,
-  actor: string,
-  reason: string,
-): Promise<{ data: JsonRecord | null; error: string | null }> {
-  const { data, error } = await serviceRoleClient
-    .schema("erp_inventory")
-    .rpc("recalculate_valuation_at_row", {
-      p_target_ledger_id: ledgerId,
-      p_new_rate: newRate,
-      p_actor: actor,
-      p_reason: reason,
-    });
-  if (error) return { data: null, error: error.message };
-  return { data: data as JsonRecord, error: null };
-}
-
 async function callRecalculateAtRows(
   nodes: CascadeNode[],
   actor: string,
@@ -2010,9 +1992,9 @@ async function applyCascadeNodes(
       for (const node of group.nodes) results.push({ ledgerId: node.ledgerId, ok: false, error: group.error });
       continue;
     }
-    const response = group.nodes.length === 1
-      ? await callRecalculateAtRow(group.nodes[0].ledgerId, group.nodes[0].newRate, actor, reason)
-      : await callRecalculateAtRows(group.nodes, actor, reason);
+    // Always the multi-row function, also for one node: only its impacted rows carry
+    // stock_document_id, which findDownstreamGroup needs to cross the QA release.
+    const response = await callRecalculateAtRows(group.nodes, actor, reason);
     if (response.error) {
       const alreadyDone = tolerateAlreadyDone && response.error === "VALUATION_RECALC_ALREADY_DONE";
       for (const node of group.nodes) results.push({ ledgerId: node.ledgerId, ok: alreadyDone, error: response.error });
