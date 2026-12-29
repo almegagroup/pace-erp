@@ -26197,3 +26197,121 @@ clears customs and bills PACE with GST. The route time is an import's.
 - Different from HSS: invoice verification taxes it like a domestic invoice (CGST+SGST / IGST from
   GSTINs). BOE fields stay blank. No incoterm, shipment mode or customs movement on the PO.
 - Unticked POs of the same vendor stay plain domestic.
+
+---
+
+## Section 148 — Asset Management, Calibration ও Maintenance (DESIGN DRAFT 2026-12-30, business owner review বাকি; IMPLEMENTATION NOT STARTED)
+
+§6.8-এ Plant Maintenance "Phase-3" ছিল। এই section সেটাকে এগিয়ে আনে। "আমার সিদ্ধান্ত" চিহ্নিত লাইনগুলো
+business owner বলেননি; বদলাতে চাইলে বদলানো যাবে।
+
+### 148.1 উদ্দেশ্য
+
+সব সম্পদের (machinery সহ) একটা স্থায়ী asset code, equipment calibration-এর frequency / due / done,
+এবং পরে asset maintenance। তিনটার আলাদা আলাদা dashboard।
+
+- **Goals:** সহজ ও কম entry; due কিছু চোখ এড়াবে না; machine master-এ থাকা machine আবার তুলতে হবে না;
+  maintenance যোগ করতে পরে structure ভাঙতে হবে না।
+- **Non-goals:** check-out / reservation / lease, depreciation (accounts-এর সাথে পরে)।
+- **Anti-goals:** একই জিনিস দুই register-এ entry; production (Process PO, machine stock) ভেঙে যাওয়া;
+  প্রতিটা কাজে approval ধাপ।
+
+### 148.2 Approaches
+
+| পথ | কী | ফল |
+|---|---|---|
+| ক. Asset Master + একটা maintenance engine; calibration তার একটা type | একবার entry, পরে maintenance = নতুন type | **বেছে নেওয়া** |
+| খ. machine_master-এই calibration column | দ্রুত | balance / gauge / pH meter machine নয়; Process PO এই table-এ নির্ভর করে |
+| গ. Asset আর Equipment আলাদা register | আলাদা নিয়ন্ত্রণ | দুবার entry |
+
+AssetTiger-এর public page থেকে নেওয়া ধারণা: calibration ও inspection হলো maintenance-এর type (pass/fail +
+next due)। ওদের dashboard login ছাড়া দেখা যায়নি, তাই 148.7 আমাদের নিজের layout।
+
+### 148.3 Asset code
+
+`<Company short code>/<Category code>/<4-digit serial>`, যেমন `ASCL/LAB/0001`।
+
+- System দেয়, কখনো বদলায় না, কখনো পুনর্ব্যবহার হয় না। Location / department / person code-এ থাকে না।
+- Company short code আর category code settings page থেকে বসানো হবে (companies table-এ short code নেই)।
+- Serial counter (short code, category) ধরে, এক atomic `UPDATE ... RETURNING` (§8B)। দুই company একই short
+  code নিলেও code duplicate হবে না। 9999 পেরোলে digit বাড়বে।
+- Asset অন্য company-তে গেলে code একই থাকে, transfer log থাকে। (আমার সিদ্ধান্ত)
+
+### 148.4 Data (নতুন schema `erp_asset`, আমার সিদ্ধান্ত)
+
+- **asset_category:** code, name, active। শুরুর প্রস্তাব: MC machinery, LAB lab instrument, WB weighing
+  balance, PG pressure / temperature gauge, EL electrical, IT, FF furniture, VH vehicle, BL building।
+- **asset:** asset_code, company, category, name, make, model, serial_no, capacity / range, old_code,
+  parent_asset_id (motor / gearbox → mixer), location (text), department, cost_center, responsible person,
+  vendor, purchase date, purchase value, warranty upto, status, remarks।
+  - Status: `IN_USE`, `UNDER_REPAIR`, `IDLE`, `DISPOSED`। Delete নেই; বাতিল মানে DISPOSED (তারিখ + কারণ)।
+- **machine_master.asset_id:** নতুন nullable unique column। Machine code ও বাকি আচরণ অপরিবর্তিত।
+  - আগের machine গুলো থেকে এক ক্লিকে asset তৈরি + link (old_code = machine_code)। Prod-এ 2026-12-30-এ ১৭টা
+    machine (CMP003 / 005 / 006 / 011), সবই MIXER type।
+  - নতুন machinery আগে asset; "production-এ লাগে" হলে machine master-এর সাথে link।
+- **maintenance_plan:** asset, type (`CALIBRATION` / `PREVENTIVE` / `INSPECTION`), title, interval_value +
+  interval_unit (`DAY` / `MONTH`), internal / external, agency (vendor), tolerance note, last_done, next_due,
+  active। একটা asset-এ একই type-এর একাধিক plan থাকতে পারে (যেমন internal মাসিক + external বার্ষিক)।
+- **maintenance_record:** plan, done_date, result (`PASS` / `FAIL`), done_by (নাম বা agency), certificate_no,
+  cost, remarks, next_due। Append-only; ভুল হলে void (কারণ সহ) করে নতুন entry। Void করলে plan-এর
+  last_done / next_due আগের valid record থেকে আবার হিসাব হয়।
+
+### 148.5 Calibration process
+
+1. Asset-এ plan বসানো (frequency; শেষ done তারিখ জানা থাকলে সেটা)। শেষ done না থাকলে first due date হাতে।
+2. Next due = done date + interval; certificate-এর তারিখ আলাদা হলে হাতে বদলানো যায়।
+3. Due list: `OVERDUE` (due < আজ), `DUE SOON` (৩০ দিনের মধ্যে), `OK`। DISPOSED asset বাদ।
+4. "Done" drawer: date, Pass / Fail, certificate no, কে করল, next due, খরচ (optional)।
+5. **Fail:** asset-এ "ব্যবহার করবেন না" flag, plan open থাকে (next due = সেই তারিখ) যতক্ষণ না Pass entry হয়।
+   Phase 1-এ production আটকাবে না। (আমার সিদ্ধান্ত: due open রাখা)
+6. Approval নেই।
+
+### 148.6 Pages (tx code PM01-07 আগে থেকে ব্যবহৃত, তাই AS / CL / MT)
+
+| Phase | Tx | Page |
+|---|---|---|
+| 1 | AS01 | Asset Dashboard |
+| 1 | AS02 | Asset Register (list, create / edit, detail: history, parent / child) |
+| 1 | AS03 | Excel Upload (asset + শেষ calibration তারিখ; preview-তে row error; সব ঠিক থাকলে তবেই save) |
+| 1 | AS04 | Category ও company short code |
+| 1 | CL01 | Calibration Dashboard |
+| 1 | CL02 | Due List + Done |
+| 1 | CL03 | Calibration History report (Excel export) |
+| 2 | MT01-03 | Maintenance Dashboard, Plan / Due, Breakdown entry |
+
+Sidebar group: নতুন `GRP_ACL_ASSET`। (আমার সিদ্ধান্ত)
+
+### 148.7 Dashboards
+
+প্রতিটা সংখ্যা click করলে সেই filtered list খোলে। On-screen text ন্যূনতম।
+
+- **Asset:** মোট, In use, Under repair, Idle / disposed; category অনুযায়ী; এ মাসে নতুন, transfer,
+  department বাকি, warranty শেষ হচ্ছে।
+- **Calibration:** Overdue, ৩০ দিনে due, এ মাসে done, Fail; urgent list; সময়মতো %, internal / external,
+  পরের ৩ মাসের load।
+- **Maintenance (Phase 2):** এখন বন্ধ, PM overdue, downtime ঘণ্টা, মাসের খরচ; বেশি খারাপ হওয়া asset,
+  preventive বনাম breakdown।
+
+### 148.8 Access ও নিয়ম
+
+- Dashboard / register / calibration আলাদা resource code, যাতে QA শুধু calibration আর maintenance team শুধু
+  maintenance পায়। কোন role কী পাবে: implement-এর আগে ঠিক হবে (PROD-ACL-Access-Decisions.md)।
+- প্রতিটা read / write-এ company scope; single-company read-only, multi-company dropdown।
+- §8A (UUID দেখানো নয়, useQuery, migration integrity, `NOTIFY pgrst`), §8E (fetchInChunks)।
+- নতুন `erp_asset` schema dev ও prod দুই Dashboard-এর Exposed schemas-এ যোগ করতে হবে।
+
+### 148.9 Phases
+
+1. Category / code, Asset Register, machine link, Excel upload, Calibration (plan, done, due, history),
+   Asset ও Calibration dashboard।
+2. Preventive maintenance (checklist), Breakdown (বন্ধ-চালু সময়, কারণ, খরচ), Maintenance dashboard।
+3. QR label ও scan, physical audit, warranty / AMC alert, photo / certificate file (file storage নতুন লাগবে)।
+4. Spare parts stock থেকে issue, depreciation।
+
+### 148.10 খোলা প্রশ্ন (implement-এর আগে)
+
+1. প্রতিটা company-র short code কী (CMP003, 005, 006, 011 ইত্যাদি)? CMP005 / 006 / 007-এর নাম একই।
+2. Category list ঠিক আছে কিনা।
+3. `MIXTURE STAARTER-00 / MS-00` আসল machine কিনা (না হলে asset হবে না)।
+4. বর্তমান asset / calibration-এর কোনো Excel list আছে কিনা।
+5. কে calibration আর কে asset entry করবে (ACL)।
