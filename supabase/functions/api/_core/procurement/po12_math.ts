@@ -42,3 +42,18 @@ export function landedRatePerBaseUnit(grn: Row, landedTotal: number): { rate: nu
   const baseRate = perPackQty > 0 ? Math.round((purchaseRate / perPackQty) * 1e6) / 1e6 : purchaseRate;
   return { rate: baseRate + landedTotal / qtyBase };
 }
+
+// Settlement date = Tally Invoice Date (business owner, 2026-12-29). Any back date
+// until 31-Jan-2027; after that a month closes on the 5th of the next month.
+export const SETTLEMENT_OPEN_BACKDATE_END = "2027-01-31";
+
+export function todayIst(): string {
+  return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+}
+
+// Oldest Tally Invoice Date still allowed today; null = no limit.
+export function earliestSettlementTallyDate(today: string): string | null {
+  if (today <= SETTLEMENT_OPEN_BACKDATE_END) return null;
+  const [year, month, day] = today.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1 - (day <= 5 ? 1 : 0), 1)).toISOString().slice(0, 10);
+}

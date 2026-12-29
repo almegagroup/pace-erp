@@ -13,6 +13,7 @@
  * Authority: Backend
  */
 
+import { earliestSettlementTallyDate, todayIst } from "./po12_math.ts";
 import type { ContextResolution } from "../../_pipeline/context.ts";
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { errorResponse, okResponse } from "../response.ts";
@@ -164,7 +165,14 @@ export async function listSettlementPendingHandler(
       .order("created_at", { ascending: false })
       .limit(1000);
     if (usedError) throw new Error("SETTLEMENT_PENDING_LIST_FAILED");
-    return okResponse({ items, total: items.length, used_tally_invoices: used ?? [] }, ctx.request_id, req);
+    const today = todayIst();
+    return okResponse({
+      items,
+      total: items.length,
+      used_tally_invoices: used ?? [],
+      today,
+      earliest_tally_date: earliestSettlementTallyDate(today),
+    }, ctx.request_id, req);
   } catch (error) {
     const code = error instanceof Error ? error.message : "SETTLEMENT_PENDING_LIST_FAILED";
     return settlementErrorResponse(req, ctx, code, 500, code);
@@ -204,6 +212,16 @@ export async function createSettlementInvoiceHandler(
     const lines = Array.isArray(body.lines) ? body.lines as JsonRecord[] : [];
     if (lines.length === 0) {
       return settlementErrorResponse(req, ctx, "SETTLEMENT_INVALID_AMOUNTS", 400, "Invoice Quantity and Rate are required for every material.");
+    }
+    const tallyDate = toTrimmedString(body.tally_invoice_date);
+    const today = todayIst();
+    const earliest = earliestSettlementTallyDate(today);
+    if (tallyDate > today) {
+      return settlementErrorResponse(req, ctx, "SETTLEMENT_TALLY_DATE_FUTURE", 422, "Tally Invoice Date cannot be after today.");
+    }
+    if (earliest && tallyDate && tallyDate < earliest) {
+      return settlementErrorResponse(req, ctx, "SETTLEMENT_PERIOD_CLOSED", 422,
+        `That month is closed for settlement. Tally Invoice Date must be ${earliest.split("-").reverse().join("-")} or later.`);
     }
     const states = await fetchStateNames([billTo, actualReceiver]);
 

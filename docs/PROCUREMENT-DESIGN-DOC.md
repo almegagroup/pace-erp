@@ -459,6 +459,8 @@ Standard/Tanker's PO→CSN→GRN pattern. Eight distinct points raised:
    **Business owner has a solution in mind, to be described later — not designed yet, no
    assumptions made here.**
 
+**Settlement date window (locked 2026-12-29, business owner):** the settlement date is the Tally Invoice Date (shown in AC01 as "Settlement Date"). Any back date is allowed until 31-Jan-2027. After that, a month's Tally dates can be entered until the 5th of the next month (January until 5-Feb). Future dates are refused.
+
 **AC01 component entry — three fixes (locked 2026-12-29, business owner):**
 1. **Bulk Component Map revalues stock at once.** Supersedes the earlier "valuation catches up on the next AC01 save". Same rate formula as `save_ac01_grn_cost`; the landed cost becomes POSTED only when revaluation succeeds. Commercial-split children revalue through their source GRN. Not revalued (reported on screen): no stock posting, GRN not POSTED, purchase rate still 0, foreign-currency GRN without an exchange rate.
 2. **Every AC01 save carries the new rate downstream** (QA release, production, FG), not only for split GRNs. The cascade always uses `recalculate_valuation_at_rows`, which returns the material document id needed to cross the QA step.

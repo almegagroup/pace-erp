@@ -195,7 +195,15 @@ export default function SettlementInvoicePage() {
     (used) => String(used.tally_invoice_number).trim().toLowerCase() === tallyNumber
       && used.tally_invoice_date === header.tally_invoice_date,
   );
+  // Same window the server enforces (see po12_math.ts).
+  const today = pendingQuery.data?.today ?? "";
+  const earliestDate = pendingQuery.data?.earliest_tally_date ?? "";
+  const tallyDate = header.tally_invoice_date;
+  let dateWarning = "";
+  if (tallyDate && today && tallyDate > today) dateWarning = "Date is after today";
+  else if (tallyDate && earliestDate && tallyDate < earliestDate) dateWarning = `Month closed. From ${earliestDate.split("-").reverse().join("-")}`;
   const canCreate = lines.length > 0
+    && !dateWarning
     && Boolean(receiverId)
     && lines.every((line) => line.matches && line.rate > 0)
     && (!header.has_freight || Number(header.freight_amount) > 0)
@@ -383,7 +391,8 @@ export default function SettlementInvoicePage() {
               </label>
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 Tally Invoice Date
-                <input type="date" value={header.tally_invoice_date} onChange={(event) => setHeader((current) => ({ ...current, tally_invoice_date: event.target.value, posting_date: current.posting_date || event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]" />
+                <input type="date" value={header.tally_invoice_date} onChange={(event) => setHeader((current) => ({ ...current, tally_invoice_date: event.target.value, posting_date: current.posting_date || event.target.value }))} min={earliestDate || undefined} max={today || undefined} className={`h-[26px] border px-2 text-[11px] ${dateWarning ? "border-rose-500 bg-rose-50 text-rose-700" : "border-slate-300"}`} />
+                {dateWarning ? <span className="text-rose-600">{dateWarning}</span> : null}
               </label>
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 Posting Date
