@@ -459,6 +459,8 @@ Standard/Tanker's PO→CSN→GRN pattern. Eight distinct points raised:
    **Business owner has a solution in mind, to be described later — not designed yet, no
    assumptions made here.**
 
+**Pending tab is two pages (2026-12-29, business owner):** page 1 = the Tally invoice details; page 2 = the full-page GRN table (material picker on top). Amounts, receiver cost center, freight, round off and Create appear under the table once a material is picked.
+
 **Settled tab list (2026-12-29, business owner):** the Settled tab lists every Settlement Invoice of the Bill-To company (reversed ones too), with Open (details, Reverse) and View/Print. The Tally number + date lookup stays.
 
 **Settlement date window (locked 2026-12-29, business owner):** the settlement date is the Tally Invoice Date (shown in AC01 as "Settlement Date"). Any back date is allowed until 31-Jan-2027. After that, a month's Tally dates can be entered until the 5th of the next month (January until 5-Feb). Future dates are refused.

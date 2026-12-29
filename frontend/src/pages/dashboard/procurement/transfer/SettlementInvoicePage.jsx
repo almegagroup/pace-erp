@@ -102,6 +102,8 @@ export default function SettlementInvoicePage() {
   const [companyId, setCompanyId] = useState("");
   const effectiveCompanyId = companyId || resolveDefaultTransactionCompanyId(runtimeContext);
 
+  // Pending tab is two pages: the Tally invoice's details, then the full-page GRN table.
+  const [step, setStep] = useState("details");
   const [checkedGrnIds, setCheckedGrnIds] = useState(() => new Set());
   const [header, setHeader] = useState(initialHeader);
   // Materials picked for this invoice; only their rows can be ticked.
@@ -207,6 +209,8 @@ export default function SettlementInvoicePage() {
   let dateWarning = "";
   if (tallyDate && today && tallyDate > today) dateWarning = "Date is after today";
   else if (tallyDate && earliestDate && tallyDate < earliestDate) dateWarning = `Month closed. From ${earliestDate.split("-").reverse().join("-")}`;
+  const canContinue = Boolean(header.tally_invoice_number.trim() && header.tally_invoice_date) && !dateWarning && !tallyUsed;
+  const onTablePage = activeTab === "pending" && step === "table";
   const canCreate = lines.length > 0
     && !dateWarning
     && Boolean(receiverId)
@@ -285,6 +289,7 @@ export default function SettlementInvoicePage() {
       setNotice(`Settlement Invoice created — Tally Invoice ${result.tally_invoice_number}.`);
       clearSelection();
       setHeader(initialHeader());
+      setStep("details");
       await queryClient.invalidateQueries({ queryKey: ["po12-settlement-list"] });
       await queryClient.invalidateQueries({ queryKey: ["po12-settlement-pending", effectiveCompanyId] });
       await queryClient.invalidateQueries({ queryKey: ["po12-crcp-discrepancy", effectiveCompanyId] });
@@ -386,7 +391,7 @@ export default function SettlementInvoicePage() {
       actions={[
         { key: "columns", label: "Columns", onClick: () => setShowColumns(true) },
       ]}
-      filterSection={{
+      filterSection={onTablePage ? undefined : {
         eyebrow: "",
         title: "",
         children: (
@@ -405,7 +410,7 @@ export default function SettlementInvoicePage() {
             >
               Settled
             </button>
-            <TransactionCompanySelector runtimeContext={runtimeContext} value={companyId} onChange={(id) => { setCompanyId(id); clearSelection(); setOpened(null); }} label="Bill-To Company" />
+            <TransactionCompanySelector runtimeContext={runtimeContext} value={companyId} onChange={(id) => { setCompanyId(id); clearSelection(); setOpened(null); setStep("details"); }} label="Bill-To Company" />
           </div>
         ),
       }}
@@ -414,9 +419,8 @@ export default function SettlementInvoicePage() {
         title: "",
         children: (
           <>
-        {activeTab === "pending" ? (
-          <div className="grid gap-4">
-            <div className="grid grid-cols-2 gap-3 border border-slate-200 p-3 md:grid-cols-4">
+        {activeTab === "pending" && step === "details" ? (
+          <div className="grid grid-cols-2 gap-3 border border-slate-200 p-3 md:grid-cols-4">
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 Tally Invoice Number
                 <input value={header.tally_invoice_number} onChange={(event) => setHeader((current) => ({ ...current, tally_invoice_number: event.target.value }))} className={`h-[26px] border px-2 text-[11px] ${tallyUsed ? "border-rose-500 bg-rose-50 text-rose-700" : "border-slate-300"}`} />
@@ -456,21 +460,10 @@ export default function SettlementInvoicePage() {
                 </select>
               </label>
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
-                GST Type
-                <input readOnly value={GST_TYPE_LABELS[gstType] ?? "—"} className="h-[26px] border border-slate-300 bg-slate-50 px-2 text-[11px]" />
-              </label>
-              <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 Bill-To Cost Center
                 <select value={header.sending_cost_center_id} onChange={(event) => setHeader((current) => ({ ...current, sending_cost_center_id: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]">
                   <option value="">—</option>
                   {(sendingCostCenterQuery.data?.data ?? []).map((cc) => <option key={cc.id} value={cc.id}>{cc.cost_center_code || cc.id} — {cc.cost_center_name || cc.name}</option>)}
-                </select>
-              </label>
-              <label className="grid gap-1 text-[11px] font-medium text-slate-600">
-                Actual Receiver Cost Center
-                <select value={receivingCostCenterId} onChange={(event) => setHeader((current) => ({ ...current, receiving_cost_center_id: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]">
-                  <option value="">—</option>
-                  {receivingCostCenters.map((cc) => <option key={cc.id} value={cc.id}>{cc.cost_center_code || cc.id} — {cc.cost_center_name || cc.name}</option>)}
                 </select>
               </label>
               <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600">
@@ -493,12 +486,29 @@ export default function SettlementInvoicePage() {
                   </label>
                 </>
               ) : null}
-              <div className="col-span-full grid gap-2 border-t border-slate-200 pt-2">
-                <details className="w-fit">
+              <div className="col-span-full flex items-center justify-end">
+                <button
+                  type="button"
+                  disabled={!canContinue}
+                  onClick={() => { setError(""); setNotice(""); setStep("table"); }}
+                  className="h-8 border border-sky-600 bg-sky-600 px-4 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                >
+                  Next: Select GRNs
+                </button>
+              </div>
+          </div>
+        ) : activeTab === "pending" ? (
+          <div className="grid gap-3">
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+              <button type="button" onClick={() => setStep("details")} className="h-8 border border-slate-300 bg-white px-3 font-semibold text-slate-700 hover:bg-slate-50">
+                ← Invoice details
+              </button>
+              <span>Tally Invoice <strong>{header.tally_invoice_number}</strong> · <strong>{formatDate(header.tally_invoice_date)}</strong></span>
+                <details className="relative w-fit">
                   <summary className="cursor-pointer border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-slate-700">
                     {`Materials (${materialIds.size} selected)`}
                   </summary>
-                  <div className="max-h-48 overflow-auto border border-slate-300 bg-white p-2">
+                  <div className="absolute left-0 z-20 max-h-64 w-max overflow-auto shadow-lg border border-slate-300 bg-white p-2">
                     {materialOptions.map(([id, name]) => (
                       <label key={id} className="flex items-center gap-2 py-0.5 text-[11px] text-slate-700">
                         <input type="checkbox" checked={materialIds.has(id)} onChange={() => toggleMaterial(id)} />
@@ -507,6 +517,37 @@ export default function SettlementInvoicePage() {
                     ))}
                   </div>
                 </details>
+              {checkedRows.length > 0 ? (
+                <span className={receiverId ? "" : "text-rose-600"}>
+                  {`${checkedRows.length} selected${hiddenCount ? `, ${hiddenCount} hidden by filter` : ""}`}
+                  {receiverId ? "" : " — rows must share one receiver company"}
+                </span>
+              ) : materialIds.size === 0 ? <span>Pick a material to tick rows</span> : null}
+            </div>
+            <ErpDenseGrid
+              columns={pendingColumns}
+              rows={pendingRows}
+              rowKey={(row) => row.grn_id}
+              columnFilter
+              maxHeight={lines.length > 0 ? "45vh" : "calc(100vh - 260px)"}
+              onFilteredRowsChange={(rows) => setShownIds(rows.map((row) => row.grn_id).join(","))}
+              emptyMessage={pendingQuery.isLoading ? "Loading..." : "No pending CRCP discrepancy rows for this company."}
+            />
+            {lines.length > 0 ? (
+              <div className="grid gap-2 border border-slate-200 p-3">
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <label className="grid gap-1 text-[11px] font-medium text-slate-600">
+                GST Type
+                <input readOnly value={GST_TYPE_LABELS[gstType] ?? "—"} className="h-[26px] border border-slate-300 bg-slate-50 px-2 text-[11px]" />
+              </label>
+              <label className="grid gap-1 text-[11px] font-medium text-slate-600">
+                Actual Receiver Cost Center
+                <select value={receivingCostCenterId} onChange={(event) => setHeader((current) => ({ ...current, receiving_cost_center_id: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]">
+                  <option value="">—</option>
+                  {receivingCostCenters.map((cc) => <option key={cc.id} value={cc.id}>{cc.cost_center_code || cc.id} — {cc.cost_center_name || cc.name}</option>)}
+                </select>
+              </label>
+                </div>
                 {lines.length > 0 ? (
                   <table className="w-full text-[11px] [&_td]:border [&_td]:border-slate-200 [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-slate-200 [&_th]:px-2 [&_th]:py-1">
                     <thead className="bg-slate-50 text-slate-600">
@@ -562,14 +603,7 @@ export default function SettlementInvoicePage() {
                     <span className="text-sm text-slate-900">Invoice Total <strong>{formatAmount(invoiceTotal)}</strong></span>
                   </div>
                 ) : null}
-                {checkedRows.length > 0 ? (
-                  <div className={`text-[11px] ${receiverId ? "text-slate-500" : "text-rose-600"}`}>
-                    {`${checkedRows.length} selected${hiddenCount ? `, ${hiddenCount} hidden by filter` : ""}`}
-                    {receiverId ? "" : " — rows must share one receiver company"}
-                  </div>
-                ) : null}
-              </div>
-              <div className="col-span-full flex items-center justify-end">
+                <div className="flex justify-end">
                 <button
                   type="button"
                   disabled={!canCreate || saving}
@@ -578,17 +612,9 @@ export default function SettlementInvoicePage() {
                 >
                   {saving ? "Saving..." : "Create Settlement Invoice"}
                 </button>
+                </div>
               </div>
-            </div>
-            <ErpDenseGrid
-              columns={pendingColumns}
-              rows={pendingRows}
-              rowKey={(row) => row.grn_id}
-              columnFilter
-              onFilteredRowsChange={(rows) => setShownIds(rows.map((row) => row.grn_id).join(","))}
-              emptyMessage={pendingQuery.isLoading ? "Loading..." : "No pending CRCP discrepancy rows for this company."}
-            />
-
+            ) : null}
           </div>
         ) : (
           <div className="grid gap-4">
