@@ -34,7 +34,7 @@ import {
   resolvePhase1PostingDate,
   type BackfillClassification,
 } from "../../_shared/dispatchBackfillPosting.ts";
-import { canUseDependentDepotBacklogTallyDate, canUseFgStoBacklogTallyDate, ddTallyDateFloor, isDdTallyDateWithinGrace } from "../../_shared/dispatchBacklogWindow.ts";
+import { canUseBacklogTallyDate, ddTallyDateFloor, isDdTallyDateWithinGrace } from "../../_shared/dispatchBacklogWindow.ts";
 
 type JsonRecord = Record<string, unknown>;
 type ProcurementHandlerContext = {
@@ -2346,8 +2346,7 @@ export async function computeInvoiceGroups(dcId: string): Promise<{ dc: JsonReco
       && toUpperTrimmedString(stoRow?.sto_type) === "INTER_PLANT"
       && bucket.lines.length > 0
       && bucket.lines.every((line) => toUpperTrimmedString(hydratedByLineId.get(String(line.id))?.line_material_type) === "FG");
-    const allowsBacklogTallyDate = canUseDependentDepotBacklogTallyDate(dispatchType, todayIsoDate())
-      || canUseFgStoBacklogTallyDate(isFgSto, todayIsoDate());
+    const allowsBacklogTallyDate = canUseBacklogTallyDate(todayIsoDate());
 
     groups.push({
       group_key: groupKey,
@@ -3409,21 +3408,17 @@ export async function postPgiInvoiceGroupsHandler(req: Request, ctx: Procurement
         resolvedPostingDate = resolvePhase1PostingDate(classification, tallyInvoiceDate);
       } else if (backfillPhase === "PHASE_1") {
         resolvedPostingDate = tallyInvoiceDate;
-      // Business-authorised, time-boxed recovery: Dependent Depot and FG STO
-      // PGI may retain their historical Tally date through 30 Nov 2026
-      // (allows_backlog_tally_date is only true inside that window). From 1 Dec
-      // the Phase-3 rule resumes for both.
-      // FG STO and Dependent Depot (business owner, 2026-11-03): within that
-      // window the stock PGI itself is posted ON the Tally Invoice Date (which
-      // equals LR/Dispatch date for these), not today.
-      } else if (backfillPhase === "PHASE_3" && (group.is_fg_sto || group.is_dependent_depot) && group.allows_backlog_tally_date) {
+      // Time-boxed recovery: every dispatch type may keep its historical Tally
+      // date while the shared window is open (business owner, 2026-12-29), and
+      // the stock PGI itself is posted ON that date, not today.
+      } else if (backfillPhase === "PHASE_3" && group.allows_backlog_tally_date) {
         if (tallyInvoiceDate > today) {
           return doErrorResponse(req, ctx, "PGI_TALLY_DATE_IN_FUTURE", 400, `Tally Invoice Date cannot be after today for ${group.document_number}.${alreadyPostedNote}`);
         }
         resolvedPostingDate = tallyInvoiceDate;
       } else if (backfillPhase === "PHASE_3" && isDdTallyDateWithinGrace(group.dispatch_type, tallyInvoiceDate, today)) {
         // Dependent Direct: Tally Invoice Date within Today-2..Today is accepted; posting date stays today.
-      } else if (backfillPhase === "PHASE_3" && !group.allows_backlog_tally_date) {
+      } else if (backfillPhase === "PHASE_3") {
         try {
           assertPhase3PostingDateMatch(tallyInvoiceDate, today);
         } catch {

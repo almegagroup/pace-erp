@@ -270,7 +270,7 @@ function groupInputIsValid(group, input) {
   return !groupInputValidationMessage(group, input);
 }
 
-// The preview returns the backend-derived Depot backlog flag with each group.
+// The preview returns the backend-derived backlog flag with each group.
 // Keep the client guard, but never duplicate the temporary cutoff here: the
 // POST handler remains authoritative and one server value drives both views.
 const PHASE_3_START = "2026-09-08";
@@ -289,7 +289,7 @@ function groupInputValidationMessage(group, input) {
   const withinGrace = Boolean(group.tally_date_floor) && input.tally_invoice_date >= group.tally_date_floor && input.tally_invoice_date <= todayIsoInIndia();
   // A DD DO only gets its invoice here (stock moves later on the Dispatch Date), so the backend has no same-day rule for it.
   if (pastBackfillWindow && !group.is_dd_invoice_only && !isTodayIso(input.tally_invoice_date) && !withinGrace && !groupHasUrgentYes(group) && !group.allows_backlog_tally_date) {
-    return "Tally Invoice Date must equal today's date, unless this dispatch was marked Urgent (Yes), is within the Depot backlog window, or is Dependent Direct within the last 2 days.";
+    return "Tally Invoice Date must equal today's date, unless this dispatch was marked Urgent (Yes) or is Dependent Direct within the last 2 days.";
   }
   if (group.ibn_required && !input.inbound_number.trim()) return "Inbound Number (IBN) is required for this invoice group.";
 

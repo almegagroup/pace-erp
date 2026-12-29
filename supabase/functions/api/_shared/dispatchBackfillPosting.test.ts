@@ -1,7 +1,6 @@
 import {
   DISPATCH_BACKLOG_GRACE_PERIOD_END,
-  canUseDependentDepotBacklogTallyDate,
-  canUseFgStoBacklogTallyDate,
+  canUseBacklogTallyDate,
   isDdDispatchDateWithinGrace,
   isDispatchBacklogGracePeriodOpen,
   tallyDateBlockReason,
@@ -16,14 +15,8 @@ Deno.test("one shared backlog window governs VDC, Dependent Depot, and FG STO di
   equal(DISPATCH_BACKLOG_GRACE_PERIOD_END, "2026-12-31", "published cutoff");
   equal(isDispatchBacklogGracePeriodOpen("2026-12-31"), true, "cutoff day remains available");
   equal(isDispatchBacklogGracePeriodOpen("2027-01-01"), false, "Today-2 rule resumes the next day");
-  equal(canUseDependentDepotBacklogTallyDate("DEPENDENT_DEPOT", "2026-12-31"), true, "Depot follows the shared window");
-  equal(canUseDependentDepotBacklogTallyDate(" dependent_depot ", "2026-12-31"), true, "dispatch type is normalized");
-  equal(canUseDependentDepotBacklogTallyDate("DEPENDENT_DEPOT", "2027-01-01"), false, "Depot window also expires");
-  equal(canUseDependentDepotBacklogTallyDate("DEPENDENT_DIRECT", "2026-12-31"), false, "other dispatch types remain unchanged");
-  equal(canUseDependentDepotBacklogTallyDate(null, "2026-12-31"), false, "missing type never receives the exception");
-  equal(canUseFgStoBacklogTallyDate(true, "2026-12-31"), true, "FG STO follows the shared window");
-  equal(canUseFgStoBacklogTallyDate(true, "2027-01-01"), false, "FG STO window also expires");
-  equal(canUseFgStoBacklogTallyDate(false, "2026-12-31"), false, "ordinary STO remains unchanged");
+  equal(canUseBacklogTallyDate("2026-12-31"), true, "every dispatch type follows the shared window");
+  equal(canUseBacklogTallyDate("2027-01-01"), false, "same day rule resumes the next day");
 });
 
 Deno.test("Dependent Direct accepts a Tally Invoice Date from Today-2 through Today only", () => {

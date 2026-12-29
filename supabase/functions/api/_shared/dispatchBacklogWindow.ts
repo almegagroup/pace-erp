@@ -16,19 +16,10 @@ export function isDispatchBacklogGracePeriodOpen(todayIso: string): boolean {
   return todayIso <= DISPATCH_BACKLOG_GRACE_PERIOD_END;
 }
 
-export function canUseDependentDepotBacklogTallyDate(
-  dispatchType: string | null | undefined,
-  todayIso: string,
-): boolean {
-  return String(dispatchType ?? "").trim().toUpperCase() === "DEPENDENT_DEPOT"
-    && isDispatchBacklogGracePeriodOpen(todayIso);
-}
-
-// FG STO is an INTER_PLANT STO whose dispatched lines are all FG. The caller
-// derives that classification from the STO and material records; this helper
-// owns only the shared, time-boxed date policy.
-export function canUseFgStoBacklogTallyDate(isFgSto: boolean, todayIso: string): boolean {
-  return isFgSto && isDispatchBacklogGracePeriodOpen(todayIso);
+// Back-dated Tally Invoice Date is open for every dispatch type while the shared window is open
+// (business owner, 2026-12-29); stock posts on that date.
+export function canUseBacklogTallyDate(todayIso: string): boolean {
+  return isDispatchBacklogGracePeriodOpen(todayIso);
 }
 
 // Permanent (not time-boxed) Dependent Direct rule (business owner, 2026-12-17): on the 17th, a Tally
