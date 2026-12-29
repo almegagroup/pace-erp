@@ -1655,6 +1655,10 @@ LOCKED column order:**
 and Add Component never take a REVERSED GRN. A SPLIT GRN is excluded too: only its child GRNs appear,
 because they carry the invoice numbers.
 
+**Settlement guards (2026-12-29).** GST type is derived from the two companies' states (read-only); GST
+Inclusive means the rate already contains GST. Pending lists only rows the selected company is Bill-To for.
+A settled GRN cannot be split. The same Tally Invoice Number + Date cannot be used twice by one Bill-To.
+
 **Settlement (Leg 2 Invoice) — a separate button inside Tab 1, reached from a Pending-status
 Discrepancy row — Final Design: ✅ LOCKED 2026-10-04 (business owner + design session).**
 - **One page, two tabs — "Pending" (create) and "Settled" (view + reverse)** — same shape as

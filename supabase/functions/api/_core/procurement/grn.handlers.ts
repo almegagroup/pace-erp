@@ -2654,6 +2654,9 @@ export async function splitGrnHandler(
         p_reason: `Commercial invoice split into ${slices.length} invoices`,
       });
     if (splitError) {
+      if (String(splitError.message).includes("GRN_SPLIT_SETTLEMENT_EXISTS")) {
+        return procurementErrorResponse(req, ctx, "GRN_SPLIT_SETTLEMENT_EXISTS", 409, "This GRN has a Settlement Invoice. Reverse it first (PO12), then split.");
+      }
       return procurementErrorResponse(req, ctx, "GRN_SPLIT_FAILED", 500, splitError.message || "Unable to split GRN.");
     }
 

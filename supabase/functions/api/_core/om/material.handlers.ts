@@ -11,6 +11,7 @@
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { okResponse, errorResponse } from "../response.ts";
 import type { OmHandlerContext } from "./shared.ts";
+import { canMaintainCompanyResource } from "../../_shared/companyResourceAccess.ts";
 import { assertCompanyScope } from "../../_shared/companyScope.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -1632,6 +1633,10 @@ export async function setMaterialCategoryMemberPrimaryHandler(
         await assertCompanyScope(ctx, groupCompanyId);
       } catch {
         return materialErrorResponse(req, ctx, "COMPANY_SCOPE_VIOLATION", 403, "You do not have access to this company.");
+      }
+      // Membership is not enough: the write grant must exist at the group's own company.
+      if (!(await canMaintainCompanyResource(ctx, groupCompanyId, "OM_MATERIAL_CREATE", "WRITE"))) {
+        return materialErrorResponse(req, ctx, "OM_MEMBER_PRIMARY_FORBIDDEN", 403, "You cannot edit material groups for this company.");
       }
     }
 

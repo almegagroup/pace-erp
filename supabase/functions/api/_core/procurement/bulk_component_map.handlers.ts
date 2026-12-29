@@ -34,6 +34,7 @@ import type { ContextResolution } from "../../_pipeline/context.ts";
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { errorResponse, okResponse } from "../response.ts";
 import { assertCompanyScope } from "../../_shared/companyScope.ts";
+import { computeLandedCostTotal, consideredQtyBase } from "./po12_math.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
 import { canWriteAC01 } from "./ac01.handlers.ts";
 import { canWriteCrcp } from "./crcp_discrepancy.handlers.ts";
@@ -70,7 +71,6 @@ function round2(value: number): number {
 
 // Same ADDITIONAL_DUTY_IGST exclusion save_ac01_grn_cost's own v_net_amount
 // computation applies — that duty is fully excluded from Landed Cost.
-const NET_EXCLUDED_COST_TYPES = new Set(["ADDITIONAL_DUTY_IGST"]);
 
 // Apply-As (formerly a single page-wide "Value-Application Mode") is now
 // per-line -- business owner, 2026-10-07: a real batch commonly mixes a
@@ -282,15 +282,11 @@ async function buildBulkComponentMapPlan(
       continue;
     }
 
-    const perPackQty = grn.per_pack_qty != null ? Number(grn.per_pack_qty) : null;
-    const consideredQty = Number(grn.considered_qty ?? grn.received_qty ?? 0);
-    const consideredQtyBase = perPackQty != null && perPackQty > 0 ? consideredQty * perPackQty : consideredQty;
-
     allowed.push({
       grn_id: grnId,
       grn_number: grnNumber,
       company_id: companyId,
-      considered_qty_base: consideredQtyBase,
+      considered_qty_base: consideredQtyBase(grn),
       cost_lines: [],
       deduction_lines: [],
       bill_to_company_id: ownCompanyAllowed ? null : billToCompanyId,
@@ -448,21 +444,6 @@ export async function previewBulkComponentMapHandler(
   }
 }
 
-// Net-amount math for total_cost recompute -- mirrors save_ac01_grn_cost's
-// own v_net_amount logic exactly (PER_UOM rate x qty, ADDITIONAL_DUTY_IGST
-// zeroed, GST inclusive/exclusive treatment) so a later real AC01 Save for
-// this same GRN (which runs the full RPC) lands on the same total.
-function computeCostLineNetAmount(line: JsonRecord, consideredQtyBase: number): number {
-  let net = Number(line.amount ?? 0);
-  if (line.entry_mode === "PER_UOM") net *= consideredQtyBase;
-  if (NET_EXCLUDED_COST_TYPES.has(String(line.cost_type))) return 0;
-  const gstRate = line.gst_rate != null ? Number(line.gst_rate) : 0;
-  if (line.has_gst === true && gstRate > 0 && line.gst_treatment === "INCLUSIVE") {
-    net = net / (1 + gstRate / 100);
-  }
-  return net;
-}
-
 export async function applyBulkComponentMapHandler(
   req: Request,
   ctx: ProcurementHandlerContext,
@@ -558,12 +539,11 @@ export async function applyBulkComponentMapHandler(
           serviceRoleClient.schema("erp_procurement").from("landed_cost_line").select("cost_type, amount, entry_mode, has_gst, gst_treatment, gst_rate").eq("lc_id", lcId),
           serviceRoleClient.schema("erp_procurement").from("landed_cost_deduction_line").select("amount, round_off, in_landed").eq("lc_id", lcId),
         ]);
-        const totalCharges = ((allCostLines.data ?? []) as JsonRecord[])
-          .reduce((sum, row) => sum + computeCostLineNetAmount(row, grn.considered_qty_base), 0);
-        const totalDeductions = ((allDeductionLines.data ?? []) as JsonRecord[])
-          .filter((row) => row.in_landed === true)
-          .reduce((sum, row) => sum + Number(row.amount ?? 0) + Number(row.round_off ?? 0), 0);
-        const totalCost = totalCharges + totalDeductions;
+        const totalCost = computeLandedCostTotal(
+          (allCostLines.data ?? []) as JsonRecord[],
+          (allDeductionLines.data ?? []) as JsonRecord[],
+          grn.considered_qty_base,
+        );
 
         await serviceRoleClient
           .schema("erp_procurement").from("landed_cost")

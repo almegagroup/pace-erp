@@ -24,6 +24,7 @@ import type { ContextResolution } from "../../_pipeline/context.ts";
 import { serviceRoleClient } from "../../_shared/serviceRoleClient.ts";
 import { errorResponse, okResponse } from "../response.ts";
 import { assertCompanyScope } from "../../_shared/companyScope.ts";
+import { computeLandedCostTotal, consideredQtyBase } from "./po12_math.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
 import { readAclSnapshotDecisionAny } from "../../_shared/acl_snapshot.ts";
 // §PO12 Tab 1 "smart" component columns (2026-10-06) -- reuses AC01's own
@@ -489,7 +490,7 @@ export async function createCrcpCostComponentHandler(
 
     const { data: grn, error: grnError } = await serviceRoleClient
       .schema("erp_procurement").from("goods_receipt")
-      .select("id, company_id, po_id, sto_id, status").eq("id", grnId).single();
+      .select("id, company_id, po_id, sto_id, status, considered_qty, received_qty, per_pack_qty").eq("id", grnId).single();
     if (grnError || !grn) {
       return crcpErrorResponse(req, ctx, "CRCP_COST_COMPONENT_GRN_NOT_FOUND", 404, "GRN not found.");
     }
@@ -597,9 +598,20 @@ export async function createCrcpCostComponentHandler(
       return crcpErrorResponse(req, ctx, "CRCP_COST_COMPONENT_LINE_CREATE_FAILED", 500, "Unable to add cost component.");
     }
 
-    const { data: allLines } = await serviceRoleClient
-      .schema("erp_procurement").from("landed_cost_line").select("amount").eq("lc_id", lcId);
-    const totalCost = ((allLines ?? []) as JsonRecord[]).reduce((sum, row) => sum + Number(row.amount ?? 0), 0);
+    const [allLines, allDeductions] = await Promise.all([
+      serviceRoleClient.schema("erp_procurement").from("landed_cost_line")
+        .select("cost_type, amount, entry_mode, has_gst, gst_treatment, gst_rate").eq("lc_id", lcId),
+      serviceRoleClient.schema("erp_procurement").from("landed_cost_deduction_line")
+        .select("amount, round_off, in_landed").eq("lc_id", lcId),
+    ]);
+    if (allLines.error || allDeductions.error) {
+      return crcpErrorResponse(req, ctx, "CRCP_COST_COMPONENT_TOTAL_FAILED", 500, "Component added, but the total could not be updated.");
+    }
+    const totalCost = computeLandedCostTotal(
+      (allLines.data ?? []) as JsonRecord[],
+      (allDeductions.data ?? []) as JsonRecord[],
+      consideredQtyBase(grn as JsonRecord),
+    );
     await serviceRoleClient
       .schema("erp_procurement").from("landed_cost")
       .update({ total_cost: totalCost, last_updated_at: new Date().toISOString() })

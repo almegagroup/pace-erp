@@ -19,6 +19,8 @@ import { errorResponse, okResponse } from "../response.ts";
 import { assertCompanyScope } from "../../_shared/companyScope.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
 import { fetchCrcpDiscrepancyRows, requireCrcpWriteAccess } from "./crcp_discrepancy.handlers.ts";
+import { settlementTax } from "./po12_math.ts";
+import { deriveSalesInvoiceGstType } from "./sales_order.handlers.ts";
 
 type JsonRecord = Record<string, unknown>;
 type ProcurementHandlerContext = {
@@ -103,6 +105,14 @@ async function resolveSharedBillTo(grnIds: string[]): Promise<{ billTo: string |
   };
 }
 
+// GST type is never typed by the user: Bill-To (issues the invoice) and the
+// Actual Receiver are compared by state, the same rule SO/STO invoices use.
+async function fetchStateNames(companyIds: string[]): Promise<Map<string, string>> {
+  const rows = await fetchInChunks<JsonRecord>(companyIds, (chunk) =>
+    serviceRoleClient.schema("erp_master").from("companies").select("id, state_name").in("id", chunk));
+  return new Map(rows.map((row) => [String(row.id), toTrimmedString(row.state_name)]));
+}
+
 export async function listSettlementPendingHandler(
   req: Request,
   ctx: ProcurementHandlerContext,
@@ -118,7 +128,17 @@ export async function listSettlementPendingHandler(
     } catch {
       return settlementErrorResponse(req, ctx, "COMPANY_SCOPE_VIOLATION", 403, "You do not have access to this company.");
     }
-    const items = await fetchCrcpDiscrepancyRows(companyId, { settlementStatus: "PENDING" });
+    // The page filters by Bill-To: rows this company only received are not its to invoice.
+    const rows = (await fetchCrcpDiscrepancyRows(companyId, { settlementStatus: "PENDING" }))
+      .filter((row) => row.bill_to_company_id === companyId);
+    const states = await fetchStateNames([...new Set([companyId, ...collectIds(rows, "actual_receiver_company_id")])]);
+    const items = rows.map((row) => ({
+      ...row,
+      gst_type: deriveSalesInvoiceGstType(
+        states.get(companyId) ?? null,
+        states.get(String(row.actual_receiver_company_id)) ?? null,
+      ),
+    }));
     return okResponse({ items, total: items.length }, ctx.request_id, req);
   } catch (error) {
     const code = error instanceof Error ? error.message : "SETTLEMENT_PENDING_LIST_FAILED";
@@ -162,6 +182,14 @@ export async function createSettlementInvoiceHandler(
       return settlementErrorResponse(req, ctx, "SETTLEMENT_INVALID_AMOUNTS", 400, "Invoice Quantity and Rate per UOM are required.");
     }
 
+    const gstRate = body.gst_rate != null ? Number(body.gst_rate) : null;
+    const gstTreatment = toTrimmedString(body.gst_treatment) || null;
+    const states = await fetchStateNames([billTo, actualReceiver]);
+    const gstType = deriveSalesInvoiceGstType(states.get(billTo) ?? null, states.get(actualReceiver) ?? null);
+    const gstAmount = gstRate == null
+      ? null
+      : Math.round(settlementTax(invoiceQuantity, ratePerUom, gstRate, gstTreatment).gstAmount * 100) / 100;
+
     const { data, error } = await serviceRoleClient
       .schema("erp_procurement")
       .rpc("create_settlement_invoice", {
@@ -174,10 +202,10 @@ export async function createSettlementInvoiceHandler(
         p_currency_code: toTrimmedString(body.currency_code) || "INR",
         p_freight_term: toTrimmedString(body.freight_term) || null,
         p_payment_term_id: toTrimmedString(body.payment_term_id) || null,
-        p_gst_rate: body.gst_rate != null ? Number(body.gst_rate) : null,
-        p_gst_treatment: toTrimmedString(body.gst_treatment) || null,
-        p_gst_type: toTrimmedString(body.gst_type) || null,
-        p_gst_amount: body.gst_amount != null ? Number(body.gst_amount) : null,
+        p_gst_rate: gstRate,
+        p_gst_treatment: gstTreatment,
+        p_gst_type: gstType,
+        p_gst_amount: gstAmount,
         p_sending_cost_center_id: toTrimmedString(body.sending_cost_center_id) || null,
         p_receiving_cost_center_id: toTrimmedString(body.receiving_cost_center_id) || null,
         p_has_rebate: body.has_rebate === true,
@@ -189,6 +217,9 @@ export async function createSettlementInvoiceHandler(
       });
 
     if (error) {
+      if ((error as { code?: string }).code === "23505" && String(error.message).includes("settlement_invoice_tally_unique")) {
+        return settlementErrorResponse(req, ctx, "SETTLEMENT_DUPLICATE_TALLY_INVOICE", 409, "This Tally Invoice Number and Date is already used.");
+      }
       const code = toTrimmedString(error.message).split(":")[0] || "SETTLEMENT_CREATE_FAILED";
       return settlementErrorResponse(req, ctx, code, RPC_ERROR_STATUS[code] ?? 500, error.message ?? "Unable to create Settlement Invoice.");
     }
@@ -373,8 +404,7 @@ export async function getSettlementPrintDataHandler(
     const lines = grnRows.map((row) => {
       const material = materialMap.get(String(row.material_id));
       const quantity = Number(row.received_qty ?? 0);
-      const taxableValue = quantity * rate;
-      const gstAmount = taxableValue * (gstRate / 100);
+      const { taxableRate, taxableValue, gstAmount } = settlementTax(quantity, rate, gstRate, invoice.gst_treatment);
       return {
         id: row.id,
         document_name: material?.material_name ?? null,
@@ -382,7 +412,7 @@ export async function getSettlementPrintDataHandler(
         batch_number: row.batch_lot_number ?? null,
         hsn_code: row.hsn_code ?? null,
         quantity,
-        rate,
+        rate: taxableRate,
         uom_code: row.uom_code ?? material?.base_uom_code ?? null,
         taxable_value: taxableValue,
         gst_rate: gstRate,

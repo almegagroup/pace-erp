@@ -41,10 +41,7 @@ const GST_TREATMENT_OPTIONS = [
   { value: "INCLUSIVE", label: "GST Inclusive" },
   { value: "EXCLUSIVE", label: "GST Exclusive" },
 ];
-const GST_TYPE_OPTIONS = [
-  { value: "CGST_SGST", label: "CGST + SGST" },
-  { value: "IGST", label: "IGST" },
-];
+const GST_TYPE_LABELS = { CGST_SGST: "CGST + SGST", IGST: "IGST" };
 
 function formatQty(value) {
   const number = Number(value);
@@ -67,7 +64,6 @@ function initialHeader() {
     payment_term_id: "",
     gst_rate: "",
     gst_treatment: "EXCLUSIVE",
-    gst_type: "CGST_SGST",
     sending_cost_center_id: "",
     receiving_cost_center_id: "",
     has_rebate: false,
@@ -125,7 +121,6 @@ export default function SettlementInvoicePage() {
     { company_id: effectiveCompanyId, active: true },
     { enabled: Boolean(effectiveCompanyId) },
   );
-  const receivingCostCenterOptions = sendingCostCenterQuery; // Receiver's own CC list resolved once a row is checked -- see note below.
 
   // The Settlement Invoice is raised in the receipts' OWN UoM (e.g. MT): the database matches
   // Invoice Quantity to sum(received_qty) and the printed invoice is received_qty x rate. The
@@ -139,6 +134,18 @@ export default function SettlementInvoicePage() {
     () => [...new Set(checkedRows.map((row) => String(row.txn_uom_code ?? row.base_uom_code ?? "").trim()).filter(Boolean))],
     [checkedRows],
   );
+  // Receiver and GST type come from the checked rows (all rows must share one receiver).
+  const receiverIds = [...new Set(checkedRows.map((row) => row.actual_receiver_company_id))];
+  const receiverId = receiverIds.length === 1 ? receiverIds[0] : "";
+  const gstType = receiverId ? checkedRows[0].gst_type : "";
+  const receivingCostCenterQuery = useCostCentersQuery(
+    { company_id: receiverId, active: true },
+    { enabled: Boolean(receiverId) },
+  );
+  const receivingCostCenters = receiverId ? (receivingCostCenterQuery.data?.data ?? []) : [];
+  const receivingCostCenterId = receivingCostCenters.some((cc) => cc.id === header.receiving_cost_center_id)
+    ? header.receiving_cost_center_id
+    : "";
   const mixedUom = settlementUoms.length > 1;
   const settlementUom = settlementUoms.length === 1 ? settlementUoms[0] : "";
   const runningTotal = useMemo(
@@ -182,9 +189,8 @@ export default function SettlementInvoicePage() {
         payment_term_id: header.payment_term_id || null,
         gst_rate: header.gst_rate === "" ? null : Number(header.gst_rate),
         gst_treatment: header.gst_treatment,
-        gst_type: header.gst_type,
         sending_cost_center_id: header.sending_cost_center_id || null,
-        receiving_cost_center_id: header.receiving_cost_center_id || null,
+        receiving_cost_center_id: receivingCostCenterId || null,
         has_rebate: header.has_rebate,
         rebate_rate: header.rebate_rate === "" ? null : Number(header.rebate_rate),
         rebate_rate_uom_basis: header.rebate_rate_uom_basis || null,
@@ -284,7 +290,7 @@ export default function SettlementInvoicePage() {
               Settled
             </button>
             {activeTab === "pending" ? (
-              <TransactionCompanySelector runtimeContext={runtimeContext} value={companyId} onChange={setCompanyId} label="Bill-To Company" />
+              <TransactionCompanySelector runtimeContext={runtimeContext} value={companyId} onChange={(id) => { setCompanyId(id); setCheckedGrnIds(new Set()); }} label="Bill-To Company" />
             ) : null}
           </div>
         ),
@@ -351,9 +357,7 @@ export default function SettlementInvoicePage() {
               </label>
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 GST Type
-                <select value={header.gst_type} onChange={(event) => setHeader((current) => ({ ...current, gst_type: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]">
-                  {GST_TYPE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>
+                <input readOnly value={GST_TYPE_LABELS[gstType] ?? "—"} className="h-[26px] border border-slate-300 bg-slate-50 px-2 text-[11px]" />
               </label>
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 Bill-To Cost Center
@@ -364,9 +368,9 @@ export default function SettlementInvoicePage() {
               </label>
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 Actual Receiver Cost Center
-                <select value={header.receiving_cost_center_id} onChange={(event) => setHeader((current) => ({ ...current, receiving_cost_center_id: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]">
+                <select value={receivingCostCenterId} onChange={(event) => setHeader((current) => ({ ...current, receiving_cost_center_id: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]">
                   <option value="">—</option>
-                  {(receivingCostCenterOptions.data?.data ?? []).map((cc) => <option key={cc.id} value={cc.id}>{cc.cost_center_code || cc.id} — {cc.cost_center_name || cc.name}</option>)}
+                  {receivingCostCenters.map((cc) => <option key={cc.id} value={cc.id}>{cc.cost_center_code || cc.id} — {cc.cost_center_name || cc.name}</option>)}
                 </select>
               </label>
               <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600">
