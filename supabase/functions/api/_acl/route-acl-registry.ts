@@ -156,6 +156,7 @@ const EXACT_ROUTE_ACL: Record<string, RouteAclMeta> = {
   //    codebase for a create-vs-correct pair on the same resource.
   "GET:/api/procurement/crcp-discrepancy":            { skipAcl: false, resourceCode: "PROC_PLANT_TRANSFER_LIST", action: "VIEW"  },
   "POST:/api/procurement/crcp-cost-components":       { skipAcl: false, resourceCode: "PROC_PLANT_TRANSFER_LIST", action: "WRITE" },
+  "GET:/api/procurement/settlements":                 { skipAcl: false, resourceCode: "PROC_PLANT_TRANSFER_LIST", action: "VIEW"  },
   "GET:/api/procurement/settlements/pending":         { skipAcl: false, resourceCode: "PROC_PLANT_TRANSFER_LIST", action: "VIEW"  },
   "GET:/api/procurement/settlements/lookup":          { skipAcl: false, resourceCode: "PROC_PLANT_TRANSFER_LIST", action: "VIEW"  },
   "POST:/api/procurement/settlements":                { skipAcl: false, resourceCode: "PROC_PLANT_TRANSFER_LIST", action: "WRITE" },

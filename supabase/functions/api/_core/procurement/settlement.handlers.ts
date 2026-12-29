@@ -276,6 +276,45 @@ export async function createSettlementInvoiceHandler(
   }
 }
 
+// "Settled" tab list: every settlement invoice this Bill-To company raised, reversed ones included.
+export async function listSettlementInvoicesHandler(
+  req: Request,
+  ctx: ProcurementHandlerContext,
+): Promise<Response> {
+  try {
+    const url = new URL(req.url);
+    const companyId = toTrimmedString(url.searchParams.get("company_id")) || toTrimmedString(ctx.context.companyId);
+    if (!companyId) {
+      return settlementErrorResponse(req, ctx, "SETTLEMENT_COMPANY_REQUIRED", 400, "company_id is required.");
+    }
+    try {
+      await assertCompanyScope(ctx, companyId);
+    } catch {
+      return settlementErrorResponse(req, ctx, "COMPANY_SCOPE_VIOLATION", 403, "You do not have access to this company.");
+    }
+    const { data, error } = await serviceRoleClient
+      .schema("erp_procurement").from("settlement_invoice")
+      .select("id, settlement_number, tally_invoice_number, tally_invoice_date, actual_receiver_company_id, total_invoice_value, status")
+      .eq("bill_to_company_id", companyId)
+      .order("tally_invoice_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(1000);
+    if (error) throw new Error("SETTLEMENT_LIST_FAILED");
+    const invoices = (data ?? []) as JsonRecord[];
+    const companies = await fetchInChunks<JsonRecord>(collectIds(invoices, "actual_receiver_company_id"), (chunk) =>
+      serviceRoleClient.schema("erp_master").from("companies").select("id, company_code, company_name").in("id", chunk));
+    const labels = new Map(companies.map((row) => [String(row.id), `${row.company_code} — ${row.company_name}`]));
+    const items = invoices.map((row) => ({
+      ...row,
+      actual_receiver_label: labels.get(String(row.actual_receiver_company_id)) ?? null,
+    }));
+    return okResponse({ items, total: items.length }, ctx.request_id, req);
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "SETTLEMENT_LIST_FAILED";
+    return settlementErrorResponse(req, ctx, code, 500, code);
+  }
+}
+
 // "Settled" tab lookup -- types the Settlement Invoice's own Tally Invoice
 // Number + Date (the primary user-facing identifier, same field the
 // header itself is keyed on), returns the header + every GRN it covers,
@@ -288,15 +327,17 @@ export async function getSettlementByTallyInvoiceHandler(
     const url = new URL(req.url);
     const tallyInvoiceNumber = toTrimmedString(url.searchParams.get("tally_invoice_number"));
     const tallyInvoiceDate = toTrimmedString(url.searchParams.get("tally_invoice_date"));
-    if (!tallyInvoiceNumber || !tallyInvoiceDate) {
+    // The list opens by id: a reversed invoice and its replacement can share one number and date.
+    const invoiceId = toTrimmedString(url.searchParams.get("settlement_invoice_id"));
+    if (!invoiceId && (!tallyInvoiceNumber || !tallyInvoiceDate)) {
       return settlementErrorResponse(req, ctx, "SETTLEMENT_LOOKUP_INVALID", 400, "tally_invoice_number and tally_invoice_date are required.");
     }
 
-    const { data: invoice, error: invoiceError } = await serviceRoleClient
-      .schema("erp_procurement").from("settlement_invoice")
-      .select("*")
-      .eq("tally_invoice_number", tallyInvoiceNumber)
-      .eq("tally_invoice_date", tallyInvoiceDate)
+    let lookup = serviceRoleClient.schema("erp_procurement").from("settlement_invoice").select("*");
+    lookup = invoiceId
+      ? lookup.eq("id", invoiceId)
+      : lookup.eq("tally_invoice_number", tallyInvoiceNumber).eq("tally_invoice_date", tallyInvoiceDate);
+    const { data: invoice, error: invoiceError } = await lookup
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();

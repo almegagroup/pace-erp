@@ -7046,8 +7046,16 @@
   },
   {
     "page": "frontend/src/pages/dashboard/procurement/transfer/SettlementInvoicePage.jsx",
-    "dependencyCount": 4,
+    "dependencyCount": 5,
     "deps": [
+      {
+        "fn": "listSettlementInvoices",
+        "method": "GET",
+        "path": "/api/procurement/settlements",
+        "resourceCode": "PROC_PLANT_TRANSFER_LIST",
+        "action": "VIEW",
+        "skipAcl": false
+      },
       {
         "fn": "listSettlementPending",
         "method": "GET",
@@ -9441,7 +9449,7 @@
   },
   {
     "page": "frontend/src/pages/dashboard/procurement/accounts/ManualCostingRatePage.jsx",
-    "dependencyCount": 0,
+    "dependencyCount": 5,
     "deps": []
   },
   {
@@ -9458,6 +9466,14 @@
     "page": "frontend/src/pages/dashboard/procurement/transfer/SettlementInvoicePage.jsx",
     "dependencyCount": 4,
     "deps": [
+      {
+        "fn": "listSettlementInvoices",
+        "method": "GET",
+        "path": "/api/procurement/settlements",
+        "resourceCode": "PROC_PLANT_TRANSFER_LIST",
+        "action": "VIEW",
+        "skipAcl": false
+      },
       {
         "fn": "listSettlementPending",
         "method": "GET",

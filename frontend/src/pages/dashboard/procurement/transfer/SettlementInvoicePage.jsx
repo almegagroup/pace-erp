@@ -8,7 +8,7 @@
  */
 
 import { useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import ErpDenseGrid from "../../../../components/data/ErpDenseGrid.jsx";
 import TransactionCompanySelector from "../../../../components/inputs/TransactionCompanySelector.jsx";
@@ -21,6 +21,7 @@ import { usePaymentTermOptionsQuery } from "../../../../hooks/queries/useProcure
 import { useCostCentersQuery } from "../../../../hooks/queries/useOmMasterQueries.js";
 import {
   listSettlementPending,
+  listSettlementInvoices,
   createSettlementInvoice,
   getSettlementByTallyInvoice,
   reverseSettlementInvoice,
@@ -49,6 +50,8 @@ function formatQty(value) {
 }
 
 const INPUT_CLASS = "h-[26px] border border-slate-300 px-2 text-[11px]";
+
+const formatDate = (value) => (value ? String(value).slice(0, 10).split("-").reverse().join("-") : "—");
 
 const round2 = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
 const formatAmount = (value) => (Number.isFinite(Number(value)) ? Number(value).toFixed(2) : "0.00");
@@ -119,6 +122,8 @@ export default function SettlementInvoicePage() {
 
   const [lookupNumber, setLookupNumber] = useState("");
   const [lookupDate, setLookupDate] = useState("");
+  // What is open below the list: { settlement_invoice_id } from a list row, or the typed Tally number + date.
+  const [opened, setOpened] = useState(null);
   const [reversing, setReversing] = useState(false);
 
   function switchTab(tab) {
@@ -280,6 +285,7 @@ export default function SettlementInvoicePage() {
       setNotice(`Settlement Invoice created — Tally Invoice ${result.tally_invoice_number}.`);
       clearSelection();
       setHeader(initialHeader());
+      await queryClient.invalidateQueries({ queryKey: ["po12-settlement-list"] });
       await queryClient.invalidateQueries({ queryKey: ["po12-settlement-pending", effectiveCompanyId] });
       await queryClient.invalidateQueries({ queryKey: ["po12-crcp-discrepancy", effectiveCompanyId] });
     } catch (createError) {
@@ -289,15 +295,25 @@ export default function SettlementInvoicePage() {
     }
   }
 
-  const settledLookupQuery = useQuery({
-    queryKey: ["po12-settlement-lookup", lookupNumber, lookupDate],
-    queryFn: () => getSettlementByTallyInvoice({ tally_invoice_number: lookupNumber, tally_invoice_date: lookupDate }),
-    enabled: false,
+  const settledListQuery = useQuery({
+    queryKey: ["po12-settlement-list", effectiveCompanyId],
+    queryFn: () => listSettlementInvoices({ company_id: effectiveCompanyId }),
+    enabled: Boolean(effectiveCompanyId) && activeTab === "settled",
   });
 
-  async function handleLookup() {
+  const settledLookupQuery = useQuery({
+    queryKey: ["po12-settlement-lookup", opened],
+    queryFn: () => getSettlementByTallyInvoice(opened),
+    enabled: Boolean(opened),
+  });
+
+  function handleLookup() {
     setError("");
-    await settledLookupQuery.refetch();
+    if (!lookupNumber.trim() || !lookupDate) {
+      setError("Enter both Tally Invoice Number and Date.");
+      return;
+    }
+    setOpened({ tally_invoice_number: lookupNumber.trim(), tally_invoice_date: lookupDate });
   }
 
   async function handleReverse() {
@@ -310,6 +326,7 @@ export default function SettlementInvoicePage() {
       await reverseSettlementInvoice({ settlement_invoice_id: invoice.id, reason: "Reversed via PO12 Settlement page" });
       setNotice(`Settlement Invoice ${invoice.tally_invoice_number} reversed.`);
       await settledLookupQuery.refetch();
+      await settledListQuery.refetch();
       await queryClient.invalidateQueries({ queryKey: ["po12-settlement-pending", effectiveCompanyId] });
       await queryClient.invalidateQueries({ queryKey: ["po12-crcp-discrepancy", effectiveCompanyId] });
     } catch (reverseError) {
@@ -335,6 +352,24 @@ export default function SettlementInvoicePage() {
       ),
     },
     ...pickedPo12Columns,
+  ];
+
+  const invoiceColumns = [
+    { key: "tally_invoice_number", label: "Tally Invoice No.", width: "160px" },
+    { key: "tally_invoice_date", label: "Date", width: "100px", render: (row) => formatDate(row.tally_invoice_date), copyValue: (row) => formatDate(row.tally_invoice_date) },
+    { key: "settlement_number", label: "Settlement No.", width: "120px" },
+    { key: "actual_receiver_label", label: "Actual Receiver", width: "240px" },
+    { key: "total_invoice_value", label: "Invoice Total", width: "110px", align: "right", render: (row) => formatAmount(row.total_invoice_value) },
+    { key: "status", label: "Status", width: "90px" },
+    {
+      key: "__actions", label: "", width: "150px", filterable: false, copyValue: () => "",
+      render: (row) => (
+        <span className="flex gap-3">
+          <button type="button" className="text-sky-700 underline underline-offset-2" onClick={() => { setError(""); setNotice(""); setOpened({ settlement_invoice_id: row.id }); }}>Open</button>
+          <Link to={`/dashboard/procurement/settlements/${encodeURIComponent(row.id)}/print`} target="_blank" rel="noreferrer" className="text-sky-700 underline underline-offset-2">View/Print</Link>
+        </span>
+      ),
+    },
   ];
 
   // Settled tab: same picked PO12 Tab 1 columns as the Pending tab (one Columns choice for both).
@@ -370,9 +405,7 @@ export default function SettlementInvoicePage() {
             >
               Settled
             </button>
-            {activeTab === "pending" ? (
-              <TransactionCompanySelector runtimeContext={runtimeContext} value={companyId} onChange={(id) => { setCompanyId(id); clearSelection(); }} label="Bill-To Company" />
-            ) : null}
+            <TransactionCompanySelector runtimeContext={runtimeContext} value={companyId} onChange={(id) => { setCompanyId(id); clearSelection(); setOpened(null); }} label="Bill-To Company" />
           </div>
         ),
       }}
@@ -559,6 +592,14 @@ export default function SettlementInvoicePage() {
           </div>
         ) : (
           <div className="grid gap-4">
+            <ErpDenseGrid
+              columns={invoiceColumns}
+              rows={settledListQuery.data?.items ?? []}
+              rowKey={(row) => row.id}
+              columnFilter
+              emptyMessage={settledListQuery.isLoading ? "Loading..." : settledListQuery.isError ? "Unable to load the list." : "No settlement invoices yet."}
+            />
+            {settledLookupQuery.isError ? <div className="text-xs font-semibold text-rose-700">{settledLookupQuery.error?.message}</div> : null}
             <div className="flex flex-wrap items-end gap-3 border border-slate-200 p-3">
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 Tally Invoice Number

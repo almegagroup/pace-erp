@@ -235,6 +235,7 @@ import {
   getSettlementPrintDataHandler,
   listSettlementPendingHandler,
   reverseSettlementInvoiceHandler,
+  listSettlementInvoicesHandler,
 } from "../_core/procurement/settlement.handlers.ts";
 import {
   addIVLineHandler,
@@ -1065,6 +1066,8 @@ export async function dispatchProcurementRoutes(
       return await applyBulkComponentMapHandler(req, ctx);
     case "GET:/api/procurement/bulk-component-map/cha-options":
       return await listBulkComponentMapChaOptionsHandler(req, ctx);
+    case "GET:/api/procurement/settlements":
+      return await listSettlementInvoicesHandler(req, ctx);
     case "GET:/api/procurement/settlements/pending":
       return await listSettlementPendingHandler(req, ctx);
     case "GET:/api/procurement/settlements/lookup":

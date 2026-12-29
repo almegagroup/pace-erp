@@ -1180,6 +1180,10 @@ export function listBulkComponentMapChaOptions(companyId) {
   return fetchProcurement("GET", "/api/procurement/bulk-component-map/cha-options", undefined, { company_id: companyId });
 }
 
+export function listSettlementInvoices(params) {
+  return fetchProcurement("GET", "/api/procurement/settlements", undefined, params);
+}
+
 export function listSettlementPending(params) {
   return fetchProcurement("GET", "/api/procurement/settlements/pending", undefined, params);
 }
