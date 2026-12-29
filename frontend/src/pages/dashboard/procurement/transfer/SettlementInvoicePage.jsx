@@ -157,7 +157,13 @@ export default function SettlementInvoicePage() {
     && !mixedUom
     && Number.isFinite(invoiceQtyNumber)
     && Math.round(runningTotal * 1e6) === Math.round(invoiceQtyNumber * 1e6);
+  const tallyNumber = header.tally_invoice_number.trim().toLowerCase();
+  const tallyUsed = (pendingQuery.data?.used_tally_invoices ?? []).some(
+    (used) => String(used.tally_invoice_number).trim().toLowerCase() === tallyNumber
+      && used.tally_invoice_date === header.tally_invoice_date,
+  );
   const canCreate = quantityMatches
+    && !tallyUsed
     && header.tally_invoice_number.trim()
     && header.tally_invoice_date
     && Number(header.rate_per_uom) > 0;
@@ -305,7 +311,8 @@ export default function SettlementInvoicePage() {
             <div className="grid grid-cols-2 gap-3 border border-slate-200 p-3 md:grid-cols-4">
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 Tally Invoice Number
-                <input value={header.tally_invoice_number} onChange={(event) => setHeader((current) => ({ ...current, tally_invoice_number: event.target.value }))} className="h-[26px] border border-slate-300 px-2 text-[11px]" />
+                <input value={header.tally_invoice_number} onChange={(event) => setHeader((current) => ({ ...current, tally_invoice_number: event.target.value }))} className={`h-[26px] border px-2 text-[11px] ${tallyUsed ? "border-rose-500 bg-rose-50 text-rose-700" : "border-slate-300"}`} />
+                {tallyUsed ? <span className="text-rose-600">Already used on this date</span> : null}
               </label>
               <label className="grid gap-1 text-[11px] font-medium text-slate-600">
                 Tally Invoice Date

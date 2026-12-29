@@ -139,7 +139,17 @@ export async function listSettlementPendingHandler(
         states.get(String(row.actual_receiver_company_id)) ?? null,
       ),
     }));
-    return okResponse({ items, total: items.length }, ctx.request_id, req);
+    // Already-used Tally Invoice Number + Date, so the page can warn while typing.
+    // The unique index settlement_invoice_tally_unique is the real block.
+    const { data: used, error: usedError } = await serviceRoleClient
+      .schema("erp_procurement").from("settlement_invoice")
+      .select("tally_invoice_number, tally_invoice_date")
+      .eq("bill_to_company_id", companyId)
+      .eq("status", "POSTED")
+      .order("created_at", { ascending: false })
+      .limit(1000);
+    if (usedError) throw new Error("SETTLEMENT_PENDING_LIST_FAILED");
+    return okResponse({ items, total: items.length, used_tally_invoices: used ?? [] }, ctx.request_id, req);
   } catch (error) {
     const code = error instanceof Error ? error.message : "SETTLEMENT_PENDING_LIST_FAILED";
     return settlementErrorResponse(req, ctx, code, 500, code);
