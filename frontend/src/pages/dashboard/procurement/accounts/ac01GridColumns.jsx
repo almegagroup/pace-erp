@@ -210,6 +210,14 @@ export function buildColumns(components) {
     },
     { key: "csn_number", label: "CSN Number", width: "120px" },
     { key: "grn_number", label: "GRN Number", width: "120px" },
+    {
+      // Shown to the Bill-To (ITC owner) viewer only -- the backend blanks settlement_invoice_id for others.
+      key: "settled_mark", label: "Settlement", width: "90px",
+      render: (row) => (row.settlement_invoice_id
+        ? <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">Settled</span>
+        : "—"),
+      copyValue: (row) => (row.settlement_invoice_id ? "Settled" : ""),
+    },
     { key: "grn_date", label: "GRN Date", width: "100px", render: (row) => toDDMMYYYY(row.grn_date), copyValue: (row) => toDDMMYYYY(row.grn_date) },
     { key: "company_code", label: "Company", width: "90px" },
     {
