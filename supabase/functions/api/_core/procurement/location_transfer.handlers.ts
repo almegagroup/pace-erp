@@ -1805,39 +1805,40 @@ async function getMachineReleaseAvailability(params: Omit<MachineReleaseInput, "
     sum + (toUpperTrimmedString(row.direction) === "OUT" ? -1 : 1) * Number(parseNullableNumber(row.qty) ?? 0)
   ), 0).toFixed(6));
 
+  // Releasing only moves stock to Unassigned inside the same location, so only
+  // this machine's own open Process PO reservations can block it. A location
+  // transfer or other reservation must not: counting it deadlocked the transfer
+  // it belonged to (CMP003 Gabrosa, 2026-12-29).
   const { data: reservationRows, error: reservationError } = await serviceRoleClient
     .schema("erp_production")
     .from("reservation_document")
-    .select("balance_qty, source_type, source_id")
+    .select("balance_qty, source_id")
     .eq("company_id", params.company_id)
     .eq("storage_location_id", params.storage_location_id)
     .eq("material_id", params.material_id)
+    .eq("source_type", "PROCESS_PO")
     .in("status", ["OPEN", "PARTIAL"]);
   if (reservationError) throw new Error("LTR_MACHINE_RELEASE_RESERVATION_LOOKUP_FAILED");
   const reservations = (reservationRows ?? []) as JsonRecord[];
-  const processOrderIds = [...new Set(reservations
-    .filter((row) => toUpperTrimmedString(row.source_type) === "PROCESS_PO")
-    .map((row) => toTrimmedString(row.source_id))
-    .filter(Boolean))];
-  const machineByProcessOrderId = new Map<string, string | null>();
+  const processOrderIds = [...new Set(reservations.map((row) => toTrimmedString(row.source_id)).filter(Boolean))];
+  const ownProcessOrderIds = new Set<string>();
   if (processOrderIds.length > 0) {
     const { data: processOrders, error: processOrderError } = await serviceRoleClient
       .schema("erp_production")
       .from("process_order")
-      .select("id, machine_id")
+      .select("id")
+      .eq("machine_id", params.machine_id)
       .in("id", processOrderIds);
     if (processOrderError) throw new Error("LTR_MACHINE_RELEASE_RESERVATION_LOOKUP_FAILED");
     for (const processOrder of (processOrders ?? []) as JsonRecord[]) {
-      machineByProcessOrderId.set(toTrimmedString(processOrder.id), toTrimmedString(processOrder.machine_id) || null);
+      ownProcessOrderIds.add(toTrimmedString(processOrder.id));
     }
   }
-  const openReservationQty = Number(reservations.reduce((sum, row) => {
-    if (toUpperTrimmedString(row.source_type) === "PROCESS_PO") {
-      const reservationMachineId = machineByProcessOrderId.get(toTrimmedString(row.source_id));
-      if (reservationMachineId === undefined || reservationMachineId !== params.machine_id) return sum;
-    }
-    return sum + Number(parseNullableNumber(row.balance_qty) ?? 0);
-  }, 0).toFixed(6));
+  const openReservationQty = Number(reservations.reduce((sum, row) => (
+    ownProcessOrderIds.has(toTrimmedString(row.source_id))
+      ? sum + Number(parseNullableNumber(row.balance_qty) ?? 0)
+      : sum
+  ), 0).toFixed(6));
   return {
     machine_qty: machineQty,
     open_reservation_qty: openReservationQty,
