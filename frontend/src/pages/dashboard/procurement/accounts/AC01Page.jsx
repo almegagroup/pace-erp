@@ -381,6 +381,8 @@ function buildColumns(components) {
         : "—"),
       copyValue: (row) => (row.settlement_invoice_id ? "Settled" : ""),
     },
+    // Settlement date = the Tally Invoice Date (business owner, 2026-12-29).
+    { key: "settlement_invoice_tally_date", label: "Settlement Date", width: "100px", render: (row) => toDDMMYYYY(row.settlement_invoice_tally_date) || "—", copyValue: (row) => toDDMMYYYY(row.settlement_invoice_tally_date) || "" },
     { key: "grn_date", label: "GRN Date", width: "100px", render: (row) => toDDMMYYYY(row.grn_date), copyValue: (row) => toDDMMYYYY(row.grn_date) },
     { key: "company_code", label: "Company", width: "90px" },
     {
