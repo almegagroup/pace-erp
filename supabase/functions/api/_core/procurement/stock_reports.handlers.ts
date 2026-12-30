@@ -478,6 +478,102 @@ function buildBatchPoMap(
   return map;
 }
 
+// IN13 Stock Status Change lot picker. Batch / Packing PO wise balance of one
+// SFG/FG material at one location, grouped exactly the way IN03 groups it (MTS
+// FG = one blended line), so the two pages always show the same numbers.
+export async function getStockLotBalances(params: {
+  companyId: string;
+  materialId: string;
+  storageLocationId: string;
+  materialType: string;
+}): Promise<JsonRecord[]> {
+  const ledgerRows = await fetchAllRows<JsonRecord>((from, to) =>
+    serviceRoleClient
+      .schema("erp_inventory")
+      .from("stock_ledger")
+      .select("material_id, stock_type_code, batch_number, quantity, direction, stock_document_id")
+      .eq("company_id", params.companyId)
+      .eq("material_id", params.materialId)
+      .eq("storage_location_id", params.storageLocationId)
+      .order("ledger_seq", { ascending: true })
+      .range(from, to));
+  const docIds = [...new Set(ledgerRows.map((row) => toTrimmedString(row.stock_document_id)).filter(Boolean))];
+  const docRows = await fetchInChunks<JsonRecord>(docIds, (idChunk) =>
+    serviceRoleClient
+      .schema("erp_inventory")
+      .from("stock_document")
+      .select("id, document_number, item_number, source_lot_ref, reference_document_type, reference_document_number, reference_document_id")
+      .in("id", idChunk));
+  const docMap = new Map(docRows.map((row) => [toTrimmedString(row.id), row]));
+  const [openingLotMap, openingPoTypeMap, salesReturnLotMap, salesInvoicePackingMap, mtsFgMaterialIds] = await Promise.all([
+    buildOpeningStockLotMap(docRows),
+    buildOpeningStockPoTypeMap(docRows),
+    buildSalesReturnLotMap(docRows),
+    buildSalesInvoicePackingMap(docRows),
+    params.materialType === "FG" ? loadMtsFgMaterialIds(params.companyId, [params.materialId]) : Promise.resolve(new Set<string>()),
+  ]);
+  const batchPoMap = buildBatchPoMap(ledgerRows, docMap, openingLotMap, salesReturnLotMap);
+  const resolved = ledgerRows.map((row) => {
+    const doc = docMap.get(toTrimmedString(row.stock_document_id));
+    const invoicePacking = toTrimmedString(doc?.reference_document_type).toUpperCase() === "SALES_INVOICE"
+      ? salesInvoicePackingMap.get(`${toTrimmedString(doc?.reference_document_id)}:${toTrimmedString(doc?.item_number)}`)
+      : null;
+    const poNumber = params.materialType === "FG"
+      ? invoicePacking?.po_number || resolveLotRef(doc, params.materialId, toTrimmedString(row.batch_number) || null, openingLotMap, salesReturnLotMap, batchPoMap)
+      : "";
+    return { row, doc, poNumber };
+  });
+  const poNumbers = [...new Set(resolved.map((entry) => entry.poNumber).filter(Boolean))];
+  const poRows = await fetchInChunks<JsonRecord>(poNumbers, (chunk) =>
+    serviceRoleClient
+      .schema("erp_production")
+      .from("packing_order")
+      .select("po_number, source_po_type, fill_qty_per_pack")
+      .in("po_number", chunk));
+  const poMap = new Map(poRows.map((row) => [toTrimmedString(row.po_number), row]));
+
+  const lots = new Map<string, JsonRecord>();
+  for (const { row, doc, poNumber } of resolved) {
+    const stockType = toTrimmedString(row.stock_type_code).toUpperCase();
+    if (!["UNRESTRICTED", "QUALITY_INSPECTION", "BLOCKED"].includes(stockType)) continue;
+    const packingOrder = poMap.get(poNumber);
+    const isMts = params.materialType === "FG" && (
+      mtsFgMaterialIds.has(params.materialId)
+      || toTrimmedString(packingOrder?.source_po_type).toUpperCase() === "MTS"
+      || (toTrimmedString(doc?.reference_document_type).toUpperCase() === "OS"
+        && openingPoTypeMap.get(toTrimmedString(doc?.reference_document_id)) === "MTS")
+    );
+    const batchNumber = isMts ? "" : toTrimmedString(row.batch_number);
+    const packingPoNumber = !isMts && packingOrder ? poNumber : "";
+    const key = `${isMts}::${batchNumber}::${packingPoNumber}`;
+    let lot = lots.get(key);
+    if (!lot) {
+      lot = {
+        batch_number: batchNumber,
+        packing_po_number: packingPoNumber,
+        fill_qty_per_pack: isMts ? null : Number(packingOrder?.fill_qty_per_pack ?? 0) || null,
+        is_mts: isMts,
+        UNRESTRICTED: 0,
+        QUALITY_INSPECTION: 0,
+        BLOCKED: 0,
+      };
+      lots.set(key, lot);
+    }
+    const sign = toTrimmedString(row.direction).toUpperCase() === "OUT" ? -1 : 1;
+    lot[stockType] = Number((Number(lot[stockType]) + sign * Number(row.quantity ?? 0)).toFixed(6));
+  }
+  return [...lots.values()]
+    .filter((lot) => ["UNRESTRICTED", "QUALITY_INSPECTION", "BLOCKED"].some((key) => Math.abs(Number(lot[key])) > 0.000001))
+    .sort((left, right) =>
+      String(left.batch_number).localeCompare(String(right.batch_number))
+      || String(left.packing_po_number).localeCompare(String(right.packing_po_number)));
+}
+
+// Is this FG material MTS stock for this company (blended, never batch-split)?
+export async function isMtsFgMaterial(companyId: string, materialId: string): Promise<boolean> {
+  return (await loadMtsFgMaterialIds(companyId, [materialId])).has(materialId);
+}
+
 function resolveAltUomConversion(material: JsonRecord | undefined, conversions: JsonRecord[]): JsonRecord | null {
   const baseUomCode = toTrimmedString(material?.base_uom_code);
   const purchaseUom = toTrimmedString(material?.purchase_uom_code);

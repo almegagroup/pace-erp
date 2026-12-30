@@ -6,7 +6,7 @@
  * Authority: Frontend
  */
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import ErpDenseGrid from "../../../../components/data/ErpDenseGrid.jsx";
 import ErpComboboxField from "../../../../components/forms/ErpComboboxField.jsx";
@@ -64,6 +64,45 @@ function getColumnFilterText(column, row) {
   if (typeof column.copyValue === "function") return String(column.copyValue(row) ?? "");
   const raw = row?.[column.key];
   return raw == null ? "" : String(raw);
+}
+
+// Batch / Packing PO wise balance of an SFG/FG item. Clicking a quantity picks
+// that batch and stock type.
+function LotList({ lots, onPick }) {
+  if (!lots.length) return <div className="text-xs text-slate-500">No stock at this location.</div>;
+  return (
+    <table className="border-collapse text-xs">
+      <thead>
+        <tr className="text-left text-slate-500">
+          <th className="px-2 py-1 font-medium">Batch</th>
+          <th className="px-2 py-1 font-medium">Packing PO</th>
+          {Object.values(STOCK_TYPE_LABELS).map((label) => (
+            <th key={label} className="px-2 py-1 text-right font-medium">{label}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {lots.map((lot) => (
+          <tr key={`${lot.batch_number}|${lot.packing_po_number}|${lot.is_mts}`} className="border-t border-slate-200">
+            <td className="px-2 py-1">{lot.is_mts ? "All (MTS)" : lot.batch_number || "—"}</td>
+            <td className="px-2 py-1">{lot.packing_po_number || "—"}</td>
+            {Object.keys(STOCK_TYPE_LABELS).map((stockType) => {
+              const quantity = Number(lot[stockType] ?? 0);
+              const packs = lot.fill_qty_per_pack ? Number((quantity / lot.fill_qty_per_pack).toFixed(3)) : null;
+              const text = `${formatQuantity(quantity)}${packs === null || quantity === 0 ? "" : ` (${packs} packs)`}`;
+              return (
+                <td key={stockType} className="px-2 py-1 text-right tabular-nums">
+                  {onPick && quantity > 0 ? (
+                    <button type="button" className="text-sky-700 underline" onClick={() => onPick(lot, stockType)}>{text}</button>
+                  ) : text}
+                </td>
+              );
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 }
 
 function emptyLine() {
@@ -140,6 +179,7 @@ export default function StockStatusChangePage() {
       material_id: lookupMaterialId,
       storage_location_id: lookupSlocId,
       batch_number: lookupBatch || undefined,
+      include_lots: "1",
     });
   }
 
@@ -198,6 +238,30 @@ export default function StockStatusChangePage() {
     })),
   });
 
+  const lineLotQueries = useQueries({
+    queries: lines.map((line) => ({
+      queryKey: ["ssc-lots", effectiveCompanyId, line.materialId, line.storageLocationId],
+      enabled: Boolean(effectiveCompanyId && line.materialId && line.storageLocationId),
+      queryFn: () => getStockStatusChangeBalance({
+        company_id: effectiveCompanyId,
+        material_id: line.materialId,
+        storage_location_id: line.storageLocationId,
+        include_lots: "1",
+      }),
+      select: (result) => result?.lots ?? [],
+      staleTime: 15000,
+    })),
+  });
+
+  function refreshStock() {
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["ssc-postings", effectiveCompanyId] }),
+      queryClient.invalidateQueries({ queryKey: ["ssc-lots", effectiveCompanyId] }),
+      queryClient.invalidateQueries({ queryKey: ["ssc-line-balance", effectiveCompanyId] }),
+      queryClient.invalidateQueries({ queryKey: ["ssc-balance"] }),
+    ]);
+  }
+
   async function handlePostLines() {
     setError("");
     setNotice("");
@@ -239,7 +303,7 @@ export default function StockStatusChangePage() {
       });
       setNotice(`Posted ${lines.length} line${lines.length === 1 ? "" : "s"}.`);
       setLines([emptyLine()]);
-      await queryClient.invalidateQueries({ queryKey: ["ssc-postings", effectiveCompanyId] });
+      await refreshStock();
     } catch (postError) {
       setError(postError instanceof Error ? postError.message : "SSC_POST_FAILED");
     }
@@ -251,7 +315,7 @@ export default function StockStatusChangePage() {
     try {
       await approveStockStatusChangePosting(postingId);
       setNotice("Approved and posted.");
-      await queryClient.invalidateQueries({ queryKey: ["ssc-postings", effectiveCompanyId] });
+      await refreshStock();
     } catch (approveError) {
       setError(approveError instanceof Error ? approveError.message : "SSC_APPROVE_FAILED");
     }
@@ -265,13 +329,21 @@ export default function StockStatusChangePage() {
     try {
       await reverseStockStatusChangePosting(postingId, reason.trim());
       setNotice("Reversed.");
-      await queryClient.invalidateQueries({ queryKey: ["ssc-postings", effectiveCompanyId] });
+      await refreshStock();
     } catch (reverseError) {
       setError(reverseError instanceof Error ? reverseError.message : "SSC_REVERSE_FAILED");
     }
   }
 
-  const balances = balanceResultQuery.data;
+  const lookupLots = balanceResultQuery.data?.lots ?? [];
+  // Batch-wise items hold nothing under "no batch", so with Batch left blank the
+  // cards show the total of the list below them.
+  const balances = balanceResultQuery.data && !balanceQuery?.batch_number && lookupLots.length
+    ? Object.fromEntries(Object.keys(STOCK_TYPE_LABELS).map((key) => [
+      key,
+      { quantity: lookupLots.reduce((sum, lot) => sum + Number(lot[key] ?? 0), 0) },
+    ]))
+    : balanceResultQuery.data;
 
   return (
     <ErpScreenScaffold
@@ -342,6 +414,9 @@ export default function StockStatusChangePage() {
               ))}
             </div>
           ) : null}
+          {lookupLots.length ? (
+            <div className="mt-3 overflow-x-auto"><LotList lots={lookupLots} /></div>
+          ) : null}
         </ErpSectionCard>
 
         <ErpSectionCard eyebrow="Change status" title="Multi-line">
@@ -363,12 +438,14 @@ export default function StockStatusChangePage() {
                 {lines.map((line, lineIndex) => {
                   const selectedMaterial = materialOptions.find((option) => option.value === line.materialId);
                   const isFg = Boolean(selectedMaterial?.isFg);
+                  const lots = lineLotQueries[lineIndex]?.data ?? [];
                   const toOptions = line.fromStockType ? VALID_TRANSITIONS[line.fromStockType] ?? [] : [];
                   const lineBalance = lineBalanceQueries[lineIndex]?.data ?? null;
                   const lineBalanceLoading = lineBalanceQueries[lineIndex]?.isFetching ?? false;
                   const availableForFrom = line.fromStockType ? lineBalance?.[line.fromStockType]?.quantity : null;
                   return (
-                    <tr key={line.key} className="border-t border-slate-200 odd:bg-slate-50">
+                    <Fragment key={line.key}>
+                    <tr className="border-t border-slate-200 odd:bg-slate-50">
                       <td className="px-2 py-1">
                         <ErpComboboxField
                           value={line.materialId}
@@ -472,6 +549,22 @@ export default function StockStatusChangePage() {
                         </button>
                       </td>
                     </tr>
+                    {lots.length ? (
+                      <tr>
+                        <td colSpan={8} className="bg-sky-50 px-2 py-1">
+                          <LotList
+                            lots={lots}
+                            onPick={(lot, stockType) => updateLine(line.key, {
+                              batchNumber: lot.batch_number,
+                              packingPoNumber: lot.packing_po_number,
+                              fromStockType: stockType,
+                              toStockType: "",
+                            })}
+                          />
+                        </td>
+                      </tr>
+                    ) : null}
+                    </Fragment>
                   );
                 })}
               </tbody>

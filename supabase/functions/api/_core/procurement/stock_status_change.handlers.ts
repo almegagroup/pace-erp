@@ -19,6 +19,7 @@ import { fetchInChunks } from "../../_shared/chunkedIn.ts";
 import { fetchAllRows } from "../../_shared/fetchAllRows.ts";
 import { hasPhysicalInventoryBlock } from "../../_shared/physicalInventoryBlock.ts";
 import { errorResponse, okResponse } from "../response.ts";
+import { getStockLotBalances, isMtsFgMaterial } from "./stock_reports.handlers.ts";
 
 type JsonRecord = Record<string, unknown>;
 type SscHandlerContext = {
@@ -152,7 +153,10 @@ async function getStockTypeBalances(params: {
   // at all when none is entered (sum every row, batch-tagged or not) --
   // only SFG/FG keep the old "no batch entered = NULL-batch rows only"
   // behavior, matching how those types are genuinely batch-split.
-  const isBatchTrackedType = params.materialType === "SFG" || params.materialType === "FG";
+  // MTS FG is the exception among FG: it is blended (same rule as IN03), so a
+  // blank batch there means "all rows", batch-tagged or not.
+  const isBatchTrackedType = params.materialType === "SFG"
+    || (params.materialType === "FG" && !batchNumber && !(await isMtsFgMaterial(params.companyId, params.materialId)));
   let rows: JsonRecord[];
   try {
     rows = await fetchAllRows<JsonRecord>((from, to) => {
@@ -272,7 +276,9 @@ export async function getStockStatusChangeBalanceHandler(req: Request, ctx: SscH
     const materialType = toUpperTrimmedString((material as JsonRecord | null)?.material_type);
 
     const balances = await getStockTypeBalances({ companyId, storageLocationId, materialId, batchNumber, materialType });
-    return okResponse({ data: balances }, ctx.request_id, req);
+    const wantsLots = url.searchParams.get("include_lots") === "1" && (materialType === "SFG" || materialType === "FG");
+    const lots = wantsLots ? await getStockLotBalances({ companyId, materialId, storageLocationId, materialType }) : [];
+    return okResponse({ data: { ...balances, lots } }, ctx.request_id, req);
   } catch (error) {
     const code = error instanceof Error ? error.message : "SSC_BALANCE_FETCH_FAILED";
     return sscError(req, ctx, code, code === "SSC_SCOPE_VIOLATION" ? 403 : 500, "Unable to fetch stock status balance.");
