@@ -26357,3 +26357,15 @@ Columns: Sl No, Tag Number, Item Name, Description, Batch Number, Packing PO Num
 
 ### 149.4 Tab 2 — Summary
 Audit Qty totals by Item, Description, Item Type, Batch, Packing PO, UoM, Status. Formula driven (no pivot/macro), protected.
+
+### 149.5 Base Qty / Base UoM (business owner, 2026-12-31)
+Count tab column order after Audit Qty: UoM, **Base Qty**, **Base UoM**, Status. Both new columns are automatic and protected (open only in the 100 manual rows).
+
+Base units in one of the chosen UoM:
+- Base UoM itself: 1.
+- MTO/HPS/MTEST FG in the pack's outer unit: the chosen Packing PO's own fill per pack. Packing PO left blank: used only if every Packing PO of that batch has the same fill, else the SKU's fixed conversion, else blank.
+- MTS FG, SFG, RM, PM, INT: the material's fixed ERP conversion.
+- Unknown (manual item, or no conversion): Base Qty stays blank and is highlighted.
+
+Summary tab adds Base Qty (SUMIFS) and Base UoM after Audit Qty; a group with any counted row lacking base qty shows blank, never a partial total.
+

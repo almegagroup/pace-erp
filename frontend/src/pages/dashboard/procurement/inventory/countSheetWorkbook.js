@@ -62,12 +62,13 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
     views: [{ state: "frozen", ySplit: 1 }],
     pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: "1:1" },
   });
-  const [itemSheet, batchSheet, ppoSheet, lotSheet, helper] = ["Items", "Batches", "PPOs", "Lots", "Helper"]
+  const [itemSheet, batchSheet, ppoSheet, lotSheet, helper, factorSheet, fillSheet] = ["Items", "Batches", "PPOs", "Lots", "Helper", "Factors", "BatchFill"]
     .map((name) => workbook.addWorksheet(name, { state: "hidden" }));
 
   // ── hidden lists ─────────────────────────────────────────────────────────
   const allUoms = [...new Set(items.flatMap((item) => item.uoms))].sort();
   let lotRow = 0;
+  let fillRow = 0;
   items.forEach((item, index) => {
     const row = index + 1;
     const ppos = [...new Set(item.lots.map((lot) => lot.ppo))].sort();
@@ -77,12 +78,28 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
     item.uoms.forEach((uom, k) => { itemSheet.getCell(row, 5 + k).value = uom; });
     itemSheet.getCell(row, 20).value = item.batches.length;
     itemSheet.getCell(row, 21).value = ppos.length;
+    itemSheet.getCell(row, 22).value = item.base_uom;
+    // Columns X.. hold the pack's outer unit(s); Factors lines up with the item's UoM list.
+    (item.outer_uoms ?? []).forEach((uom, k) => { itemSheet.getCell(row, 24 + k).value = uom; });
+    item.uoms.forEach((uom, k) => {
+      if (item.factors?.[uom]) factorSheet.getCell(row, k + 1).value = item.factors[uom];
+    });
+    // Packing PO blank: use the batch's fill only when all its Packing POs agree.
+    for (const batch of item.batches) {
+      const fills = new Set(item.lots.filter((lot) => lot.batch === batch).map((lot) => lot.fill));
+      if (fills.size !== 1 || !fills.values().next().value) continue;
+      fillRow += 1;
+      fillSheet.getCell(fillRow, 1).value = `${item.key}|${batch}`;
+      fillSheet.getCell(fillRow, 2).value = [...fills][0];
+    }
     item.batches.forEach((batch, k) => { batchSheet.getCell(row, k + 1).value = batch; });
     ppos.forEach((ppo, k) => { ppoSheet.getCell(row, k + 1).value = ppo; });
     for (const lot of item.lots) {
       lotRow += 1;
       lotSheet.getCell(lotRow, 1).value = `${item.key}|${lot.batch}`;
       lotSheet.getCell(lotRow, 2).value = lot.ppo;
+      lotSheet.getCell(lotRow, 3).value = `${item.key}|${lot.batch}|${lot.ppo}`;
+      if (lot.fill) lotSheet.getCell(lotRow, 4).value = lot.fill;
     }
   });
   allUoms.forEach((uom, k) => { itemSheet.getCell(k + 1, 23).value = uom; });
@@ -92,8 +109,8 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
   const uomList = `Items!$W$1:$W$${Math.max(allUoms.length, 1)}`;
 
   // ── Count tab ────────────────────────────────────────────────────────────
-  main.mergeCells("A1:K1");
-  main.mergeCells("A2:K2");
+  main.mergeCells("A1:M1");
+  main.mergeCells("A2:M2");
   main.getCell("A1").value = `${location}  |  To find an item: type a few letters in Item Name > press Ctrl+Enter > press Alt + Down Arrow.  For the full list: click the arrow on an empty cell.`;
   main.getCell("A2").value = `Item not in the system: type it in rows ${MANUAL_START - FIRST + 1}-${TOTAL} (yellow area) below.  Do not repeat a Tag Number.`;
   for (const address of ["A1", "A2"]) {
@@ -103,8 +120,8 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
   main.getRow(1).height = 22;
   main.getRow(2).height = 22;
 
-  const headers = ["Sl No", "Tag Number", "Item Name", "Description", "Batch Number", "Packing PO Number", "Item Type", "SLoc", "Audit Qty", "UoM", "Status"];
-  const widths = [7, 14, 32, 36, 27, 19, 10, 8, 13, 8, 14];
+  const headers = ["Sl No", "Tag Number", "Item Name", "Description", "Batch Number", "Packing PO Number", "Item Type", "SLoc", "Audit Qty", "UoM", "Base Qty", "Base UoM", "Status"];
+  const widths = [7, 14, 32, 36, 27, 19, 10, 8, 13, 8, 14, 9, 14];
   headers.forEach((header, index) => {
     const cell = main.getCell(3, index + 1);
     cell.value = header;
@@ -118,36 +135,44 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
     const r = FIRST + n;
     const helperRow = n + 1;
     const manual = r >= MANUAL_START;
-    const whenItem = (formula) => ({ formula: `IF($L${r}="","",${formula})` });
+    const whenItem = (formula) => ({ formula: `IF($N${r}="","",${formula})` });
 
-    for (let col = 1; col <= 11; col += 1) {
+    for (let col = 1; col <= 13; col += 1) {
       const cell = main.getCell(r, col);
       cell.border = BOX;
       if (manual) cell.fill = MANUAL_FILL;
-      const locked = col === 1 || col === 8 || ((col === 4 || col === 7) && !manual);
+      const locked = col === 1 || col === 8 || ([4, 7, 11, 12].includes(col) && !manual);
       cell.protection = { locked };
       if ([2, 3, 5, 6].includes(col)) cell.numFmt = "@";
     }
     main.getCell(`A${r}`).value = { formula: `IF($C${r}="","",SUMPRODUCT(--($C$${FIRST}:$C${r}<>"")))` };
-    main.getCell(`D${r}`).value = whenItem(`INDEX(${itemColumn("B")},$L${r})&""`);
-    main.getCell(`G${r}`).value = whenItem(`INDEX(${itemColumn("C")},$L${r})`);
+    main.getCell(`D${r}`).value = whenItem(`INDEX(${itemColumn("B")},$N${r})&""`);
+    main.getCell(`G${r}`).value = whenItem(`INDEX(${itemColumn("C")},$N${r})`);
     main.getCell(`H${r}`).value = location;
-    main.getCell(`J${r}`).value = whenItem(`IF(INDEX(${itemColumn("D")},$L${r})=1,INDEX(${itemColumn("E")},$L${r}),"")`);
-    main.getCell(`L${r}`).value = { formula: `IF($C${r}="","",IFERROR(MATCH($C${r},ItemList,0),""))` };
-    main.getCell(`M${r}`).value = { formula: `IF($C${r}="","",$C${r}&"|"&$E${r}&"|"&$F${r}&"|"&$J${r}&"|"&$K${r})` };
-    const escaped = `SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($M${r},"~","~~"),"*","~*"),"?","~?")`;
-    main.getCell(`N${r}`).value = {
-      formula: `IF($M${r}="","",IF(MATCH(${escaped},$M$${FIRST}:$M${r},0)=${n + 1},MAX($N$3:$N${r - 1})+1,INDEX($N$${FIRST}:$N${r},MATCH(${escaped},$M$${FIRST}:$M${r},0))))`,
+    main.getCell(`J${r}`).value = whenItem(`IF(INDEX(${itemColumn("D")},$N${r})=1,INDEX(${itemColumn("E")},$N${r}),"")`);
+    main.getCell(`N${r}`).value = { formula: `IF($C${r}="","",IFERROR(MATCH($C${r},ItemList,0),""))` };
+    main.getCell(`O${r}`).value = { formula: `IF($C${r}="","",$C${r}&"|"&$E${r}&"|"&$F${r}&"|"&$J${r}&"|"&$M${r})` };
+    const escaped = `SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($O${r},"~","~~"),"*","~*"),"?","~?")`;
+    main.getCell(`P${r}`).value = {
+      formula: `IF($O${r}="","",IF(MATCH(${escaped},$O$${FIRST}:$O${r},0)=${n + 1},MAX($P$3:$P${r - 1})+1,INDEX($P$${FIRST}:$P${r},MATCH(${escaped},$O$${FIRST}:$O${r},0))))`,
     };
-
-    helper.getCell(helperRow, 1).value = { formula: `IF(OR(Count!$C${r}="",Count!$L${r}<>""),0,1)` };
+    // Q = base units in one of the chosen UoM: the Packing PO's fill for the outer unit,
+    // otherwise the material's own conversion. Blank when neither knows it.
+    const generic = `IFERROR(1/(1/INDEX(Factors!$A$1:$R$${count},$N${r},MATCH($J${r},OFFSET(Items!$E$1,$N${r}-1,0,1,INDEX(${itemColumn("D")},$N${r})),0))),"")`;
+    const fill = `IFERROR(1/(1/INDEX(Lots!$D:$D,MATCH($C${r}&"|"&$E${r}&"|"&$F${r},Lots!$C:$C,0))),IF($F${r}="",IFERROR(INDEX(BatchFill!$B:$B,MATCH($C${r}&"|"&$E${r},BatchFill!$A:$A,0)),${generic}),${generic}))`;
+    main.getCell(`Q${r}`).value = {
+      formula: `IF(OR($N${r}="",$J${r}=""),"",IF(COUNTIF(OFFSET(Items!$X$1,$N${r}-1,0,1,3),$J${r})>0,${fill},${generic}))`,
+    };
+    main.getCell(`K${r}`).value = { formula: `IF(OR($I${r}="",NOT(ISNUMBER($Q${r}))),"",$I${r}*$Q${r})` };
+    main.getCell(`L${r}`).value = whenItem(`INDEX(${itemColumn("V")},$N${r})`);
+    helper.getCell(helperRow, 1).value = { formula: `IF(OR(Count!$C${r}="",Count!$N${r}<>""),0,1)` };
     for (let k = 1; k <= MATCH_CAP; k += 1) {
       helper.getCell(helperRow, k + 1).value = {
         formula: `IF($A${helperRow}=0,"",IFERROR(INDEX(${itemList},_xlfn.AGGREGATE(15,6,ROW(${itemList})/ISNUMBER(SEARCH(Count!$C${r},${itemList})),${k}))&"",""))`,
       };
     }
   }
-  for (const col of [12, 13, 14]) main.getColumn(col).hidden = true;
+  for (const col of [14, 15, 16, 17]) main.getColumn(col).hidden = true;
   if (!items.some((item) => item.batches.length > 0)) main.getColumn(5).hidden = true;
   if (!items.some((item) => item.lots.length > 0)) main.getColumn(6).hidden = true;
 
@@ -160,11 +185,11 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
   const list = (formula, extra) => ({ type: "list", formulae: [formula], ...extra });
   const f = FIRST;
   const helperEnd = columnLetter(MATCH_CAP + 1);
-  validate("C", list(`IF(OR($C${f}="",$L${f}<>""),ItemList,OFFSET(Helper!$B1,0,0,1,MAX(1,COUNTIF(Helper!$B1:$${helperEnd}1,"?*"))))`));
-  validate("E", list(`OFFSET(Batches!$A$1,$L${f}-1,0,1,MAX(1,INDEX(${itemColumn("T")},$L${f})))`));
-  validate("F", list(`IF($E${f}="",OFFSET(PPOs!$A$1,$L${f}-1,0,1,MAX(1,INDEX(${itemColumn("U")},$L${f}))),OFFSET(Lots!$B$1,MATCH($C${f}&"|"&$E${f},Lots!$A:$A,0)-1,0,COUNTIF(Lots!$A:$A,$C${f}&"|"&$E${f}),1))`));
-  validate("J", list(`IF($L${f}="",AllUom,OFFSET(Items!$E$1,$L${f}-1,0,1,INDEX(${itemColumn("D")},$L${f})))`));
-  validate("K", list('"Unrestricted,QA,Blocked"', { showErrorMessage: true, errorTitle: "Status", error: "Select from the list" }));
+  validate("C", list(`IF(OR($C${f}="",$N${f}<>""),ItemList,OFFSET(Helper!$B1,0,0,1,MAX(1,COUNTIF(Helper!$B1:$${helperEnd}1,"?*"))))`));
+  validate("E", list(`OFFSET(Batches!$A$1,$N${f}-1,0,1,MAX(1,INDEX(${itemColumn("T")},$N${f})))`));
+  validate("F", list(`IF($E${f}="",OFFSET(PPOs!$A$1,$N${f}-1,0,1,MAX(1,INDEX(${itemColumn("U")},$N${f}))),OFFSET(Lots!$B$1,MATCH($C${f}&"|"&$E${f},Lots!$A:$A,0)-1,0,COUNTIF(Lots!$A:$A,$C${f}&"|"&$E${f}),1))`));
+  validate("J", list(`IF($N${f}="",AllUom,OFFSET(Items!$E$1,$N${f}-1,0,1,INDEX(${itemColumn("D")},$N${f})))`));
+  validate("M", list('"Unrestricted,QA,Blocked"', { showErrorMessage: true, errorTitle: "Status", error: "Select from the list" }));
   validate("I", { type: "decimal", operator: "greaterThanOrEqual", formulae: [0], showErrorMessage: true, errorTitle: "Audit Qty", error: "Enter numbers only" });
   validate("B", { type: "custom", formulae: [`COUNTIF($B$${FIRST}:$B$${LAST},$B${f})=1`], showErrorMessage: true, errorTitle: "Duplicate Tag", error: "This Tag Number is already used" });
 
@@ -173,14 +198,15 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
     main.addConditionalFormatting({ ref, rules: [{ type: "expression", priority: priority++, formulae: [formula], style: fill(argb) }] });
   };
   highlight(`B${f}:B${LAST}`, `AND($B${f}<>"",COUNTIF($B$${f}:$B$${LAST},$B${f})>1)`, "FFFF7C80");
-  highlight(`A${f}:K${MANUAL_START - 1}`, `AND($C${f}<>"",$L${f}="")`, "FFF4B6B6");
-  highlight(`A${MANUAL_START}:K${LAST}`, `AND($C${MANUAL_START}<>"",$L${MANUAL_START}="")`, "FFF8CBAD");
-  highlight(`E${f}:E${LAST}`, `AND($L${f}<>"",$E${f}<>"",ISNA(MATCH($E${f},OFFSET(Batches!$A$1,$L${f}-1,0,1,MAX(1,INDEX(${itemColumn("T")},$L${f}))),0)))`, "FFF4B084");
-  highlight(`F${f}:F${LAST}`, `AND($L${f}<>"",$F${f}<>"",ISNA(MATCH($F${f},OFFSET(PPOs!$A$1,$L${f}-1,0,1,MAX(1,INDEX(${itemColumn("U")},$L${f}))),0)))`, "FFF4B084");
-  highlight(`J${f}:J${LAST}`, `AND($L${f}<>"",$J${f}<>"",ISNA(MATCH($J${f},OFFSET(Items!$E$1,$L${f}-1,0,1,INDEX(${itemColumn("D")},$L${f})),0)))`, "FFF4B084");
+  highlight(`A${f}:M${MANUAL_START - 1}`, `AND($C${f}<>"",$N${f}="")`, "FFF4B6B6");
+  highlight(`A${MANUAL_START}:M${LAST}`, `AND($C${MANUAL_START}<>"",$N${MANUAL_START}="")`, "FFF8CBAD");
+  highlight(`E${f}:E${LAST}`, `AND($N${f}<>"",$E${f}<>"",ISNA(MATCH($E${f},OFFSET(Batches!$A$1,$N${f}-1,0,1,MAX(1,INDEX(${itemColumn("T")},$N${f}))),0)))`, "FFF4B084");
+  highlight(`F${f}:F${LAST}`, `AND($N${f}<>"",$F${f}<>"",ISNA(MATCH($F${f},OFFSET(PPOs!$A$1,$N${f}-1,0,1,MAX(1,INDEX(${itemColumn("U")},$N${f}))),0)))`, "FFF4B084");
+  highlight(`J${f}:J${LAST}`, `AND($N${f}<>"",$J${f}<>"",ISNA(MATCH($J${f},OFFSET(Items!$E$1,$N${f}-1,0,1,INDEX(${itemColumn("D")},$N${f})),0)))`, "FFF4B084");
+  highlight(`K${f}:K${LAST}`, `AND($I${f}<>"",$N${f}<>"",$K${f}="")`, "FFF4B084");
 
   // ── Summary tab ──────────────────────────────────────────────────────────
-  const columns = [["Item Name", "C", 32], ["Description", "D", 36], ["Item Type", "G", 10], ["Batch Number", "E", 27], ["Packing PO Number", "F", 19], ["UoM", "J", 8], ["Status", "K", 14], ["Audit Qty", "I", 16]];
+  const columns = [["Item Name", "C", 32], ["Description", "D", 36], ["Item Type", "G", 10], ["Batch Number", "E", 27], ["Packing PO Number", "F", 19], ["UoM", "J", 8], ["Status", "M", 14], ["Audit Qty", "I", 16], ["Base Qty", "K", 16], ["Base UoM", "L", 10]];
   columns.forEach(([header, , width], index) => {
     const cell = summary.getCell(1, index + 1);
     cell.value = header;
@@ -192,15 +218,20 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
   const countColumn = (letter) => `Count!$${letter}$${FIRST}:$${letter}$${LAST}`;
   for (let n = 1; n <= TOTAL; n += 1) {
     const r = n + 1;
-    summary.getCell(`J${r}`).value = { formula: `IFERROR(MATCH(${n},${countColumn("N")},0),"")` };
-    columns.slice(0, -1).forEach(([, source], index) => {
-      summary.getCell(r, index + 1).value = { formula: `IF($J${r}="","",INDEX(${countColumn(source)},$J${r})&"")` };
+    summary.getCell(`L${r}`).value = { formula: `IFERROR(MATCH(${n},${countColumn("P")},0),"")` };
+    columns.forEach(([header, source], index) => {
+      let formula = `INDEX(${countColumn(source)},$L${r})&""`;
+      if (header === "Audit Qty") formula = `SUMIFS(${countColumn("I")},${countColumn("P")},${n})`;
+      // A partial total would mislead: blank while any counted row of the group has no base qty.
+      if (header === "Base Qty") {
+        formula = `IF(SUMPRODUCT((${countColumn("P")}&""="${n}")*ISNUMBER(${countColumn("I")})*(${countColumn("K")}&""="")),"",SUMIFS(${countColumn("K")},${countColumn("P")},${n}))`;
+      }
+      summary.getCell(r, index + 1).value = { formula: `IF($L${r}="","",${formula})` };
     });
-    summary.getCell(r, 8).value = { formula: `IF($J${r}="","",SUMIFS(${countColumn("I")},${countColumn("N")},${n}))` };
   }
-  summary.getColumn(10).hidden = true;
-  summary.addConditionalFormatting({ ref: `A2:H${TOTAL + 1}`, rules: [{ type: "expression", priority: 1, formulae: ['$A2<>""'], style: { border: BOX } }] });
-  summary.autoFilter = `A1:H${TOTAL + 1}`;
+  summary.getColumn(12).hidden = true;
+  summary.addConditionalFormatting({ ref: `A2:J${TOTAL + 1}`, rules: [{ type: "expression", priority: 1, formulae: ['$A2<>""'], style: { border: BOX } }] });
+  summary.autoFilter = `A1:J${TOTAL + 1}`;
 
   await main.protect(password, { formatColumns: true, formatRows: true });
   await summary.protect(password, { formatColumns: true, autoFilter: true });

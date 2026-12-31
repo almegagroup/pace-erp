@@ -378,7 +378,7 @@ export async function getPackingOrdersByIds(packingOrderIds: string[]): Promise<
       serviceRoleClient
         .schema("erp_production")
         .from("packing_order")
-        .select("id, po_number, batch_number, actual_qty_kg, process_order_id, company_id")
+        .select("id, po_number, batch_number, actual_qty_kg, process_order_id, company_id, fill_qty_per_pack")
         .in("id", chunk));
   } catch {
     throw new Error("PI_PACKING_ORDER_LOOKUP_FAILED");

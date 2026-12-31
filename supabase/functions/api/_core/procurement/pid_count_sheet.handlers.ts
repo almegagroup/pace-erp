@@ -138,10 +138,10 @@ export async function getPICountSheetHandler(req: Request, ctx: HandlerContext):
     const [materials, conversions, mtsFgIds, mtsSfgOrders, pidNumbers] = await Promise.all([
       fetchInChunks<JsonRecord>(materialIds, (chunk) =>
         serviceRoleClient.schema("erp_master").from("material_master")
-          .select("id, pace_code, material_type, material_name, document_name, external_code, base_uom_code").in("id", chunk)),
+          .select("id, pace_code, material_type, material_name, document_name, external_code, base_uom_code, pack_code").in("id", chunk)),
       fetchInChunks<JsonRecord>(materialIds, (chunk) =>
         serviceRoleClient.schema("erp_master").from("material_uom_conversion")
-          .select("material_id, from_uom_code, to_uom_code").eq("active", true).in("material_id", chunk)),
+          .select("material_id, from_uom_code, to_uom_code, conversion_factor, variable_conversion").eq("active", true).in("material_id", chunk)),
       loadMtsFgMaterialIds(companyId, materialIds),
       fetchInChunks<JsonRecord>(materialIds, (chunk) =>
         serviceRoleClient.schema("erp_production").from("process_order")
@@ -162,6 +162,10 @@ export async function getPICountSheetHandler(req: Request, ctx: HandlerContext):
     const packingOrders = await getPackingOrdersByIds(
       [...new Set(inStock.flatMap((entry) => entry.rows.map((row) => text(row.packing_order_id))).filter(Boolean))],
     );
+
+    const { data: packCodes, error: packCodeError } = await serviceRoleClient.schema("erp_production").from("pack_code_master")
+      .select("pack_code, outer_uom_code");
+    if (packCodeError) throw new Error("PI_COUNT_SHEET_FAILED");
 
     const items = inStock.map(({ material, rows }) => {
       const materialId = text(material.id);
@@ -185,19 +189,36 @@ export async function getPICountSheetHandler(req: Request, ctx: HandlerContext):
         batches = [...net.entries()].filter(([, qty]) => qty > 0.0001).map(([key]) => key.split("|")[1]);
       }
 
-      const lots = new Map<string, { batch: string; ppo: string }>();
+      const lots = new Map<string, { batch: string; ppo: string; fill: number | null }>();
       for (const row of rows) {
-        const ppo = text(packingOrders.get(text(row.packing_order_id))?.po_number);
+        const packingOrder = packingOrders.get(text(row.packing_order_id));
+        const ppo = text(packingOrder?.po_number);
         const batch = text(row.batch_number);
-        if (ppo && batch) lots.set(`${batch}|${ppo}`, { batch, ppo });
+        if (ppo && batch) lots.set(`${batch}|${ppo}`, { batch, ppo, fill: Number(packingOrder?.fill_qty_per_pack) || null });
       }
 
-      const uoms = new Set<string>([text(material.base_uom_code)]);
+      const baseUom = text(material.base_uom_code);
+      const uoms = new Set<string>([baseUom]);
+      // Base units in one of each UoM, from the material's own fixed conversions (§149.5).
+      const factors: Record<string, number> = { [baseUom]: 1 };
       for (const row of conversions) {
         if (text(row.material_id) !== materialId) continue;
-        uoms.add(text(row.from_uom_code));
-        uoms.add(text(row.to_uom_code));
+        const from = text(row.from_uom_code);
+        const to = text(row.to_uom_code);
+        uoms.add(from);
+        uoms.add(to);
+        const factor = Number(row.conversion_factor);
+        if (row.variable_conversion || !(factor > 0)) continue;
+        if (to === baseUom && from !== baseUom) factors[from] = factor;
+        else if (from === baseUom && to !== baseUom) factors[to] = 1 / factor;
       }
+      // The pack's outer unit, whose base qty comes from the chosen Packing PO's own fill.
+      const outerUoms = lots.size === 0 ? [] : (packCodes ?? [])
+        .filter((row: JsonRecord) => text(row.pack_code) === text(material.pack_code))
+        .map((row: JsonRecord) => text(row.outer_uom_code))
+        .filter((uom: string) => uom && uom !== baseUom);
+      // A variable-fill pack has no conversion row to list its outer unit from.
+      if (outerUoms.length === 1) uoms.add(outerUoms[0]);
 
       return {
         key: (byCode ? externalCode || text(material.material_name) : name) || text(material.pace_code),
@@ -205,6 +226,9 @@ export async function getPICountSheetHandler(req: Request, ctx: HandlerContext):
         description: byCode ? name : externalCode,
         item_type: type,
         uoms: [...uoms].filter(Boolean).sort(),
+        base_uom: baseUom,
+        factors,
+        outer_uoms: outerUoms,
         batches: [...new Set(batches)].sort(),
         lots: [...lots.values()].sort((a, b) => a.batch.localeCompare(b.batch) || a.ppo.localeCompare(b.ppo)),
       };
