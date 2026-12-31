@@ -601,6 +601,10 @@ Local files এ আমরা 000001, 000002 দিয়েছিলাম → `
 
 ## 6. Next Actions
 
+> ### 2026-12-31 — IN08 "Download Count Sheet" (feasibility §149): BUILT, live click-through pending
+> One Excel count template per storage location (download only, no upload/PID posting), same access as IN08.
+> File name uses the OPEN, uncounted PID number only for PIDs created on/after 30-12-2026, else company code.
+
 > ### 2026-12-30 — Asset Management + Calibration + Maintenance: design drafted (feasibility Section 148), owner review pending, no code yet
 > One Asset Master (machine_master gets `asset_id`), calibration = one type of maintenance plan, three separate dashboards.
 > Phase 1 = asset coding + calibration. Resolve §148.10 open questions before implementing.

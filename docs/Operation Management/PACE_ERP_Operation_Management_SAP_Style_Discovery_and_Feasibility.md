@@ -26315,3 +26315,45 @@ Sidebar group: নতুন `GRP_ACL_ASSET`। (আমার সিদ্ধা�
 3. `MIXTURE STAARTER-00 / MS-00` আসল machine কিনা (না হলে asset হবে না)।
 4. বর্তমান asset / calibration-এর কোনো Excel list আছে কিনা।
 5. কে calibration আর কে asset entry করবে (ACL)।
+
+
+---
+
+## 149. IN08 — "Download Count Sheet" Excel template (LOCKED 2026-12-31, business owner)
+
+Offline tag-sheet for physical counting. **Download only** — no upload, no auto PID creation, no auto count entry; MI04 (IN08) entry stays as it is.
+
+### 149.1 Screen
+- Button `Download Count Sheet` on IN08. Centre modal lists the company-scope storage locations (code + name) with check boxes; `Cancel` / `Download`.
+- One `.xlsx` per ticked location.
+- Access = whoever can open IN08 (`PROC_PI_COUNT_ENTRY`); no new permission. Company scope enforced.
+
+### 149.2 File name
+- `PIDnumber_SLoc_DD-MM-YYYY` when that location has an OPEN PID, **created on or after 30-12-2026**, with no count entered for that location. One file per such PID. Older PIDs are ignored.
+- Otherwise `CompanyCode_SLoc_DD-MM-YYYY`.
+- The PID only changes the file name; the content is the same either way.
+
+### 149.3 Tab 1 — Count (500 rows, last 100 highlighted for items not in the system)
+Columns: Sl No, Tag Number, Item Name, Description, Batch Number, Packing PO Number, Item Type, SLoc, Audit Qty, UoM, Status.
+
+| Column | Rule |
+|---|---|
+| Sl No | Appears when an item is entered, from 1 |
+| Tag Number | Free text, no duplicate within the file |
+| Item Name | Per-row dropdown, only items with stock at that location. Typing part of the name then opening the list filters it (contains match, no macro). MTO/HPS/MTEST items are listed by External Code, others by item name |
+| Description | Auto. MTO/HPS/MTEST: item name. MTS/RM/PM/INT: External Code, blank if none |
+| Batch Number | Item-dependent dropdown. MTS FG has none; SFG has it (MTS included) |
+| Packing PO Number | Item/batch-dependent dropdown, MTO/HPS/MTEST FG only |
+| Item Type | Auto |
+| SLoc | Prefilled |
+| Audit Qty | Numbers only, never rounded |
+| UoM | All ERP UoMs of the row's item; filled automatically when there is one |
+| Status | Unrestricted / QA / Blocked |
+
+- Batch / Packing PO columns are hidden when no item at the location needs them.
+- An item not in the system can be typed by hand (rows 401–500, Description and Item Type open there); such rows are highlighted.
+- Sl No, Description, Item Type, SLoc and headers are protected.
+- Instructions on the sheet are in English (Ctrl+Enter, then Alt+Down Arrow to open the filtered list).
+
+### 149.4 Tab 2 — Summary
+Audit Qty totals by Item, Description, Item Type, Batch, Packing PO, UoM, Status. Formula driven (no pivot/macro), protected.

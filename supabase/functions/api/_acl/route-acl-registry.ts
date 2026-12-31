@@ -373,6 +373,9 @@ const EXACT_ROUTE_ACL: Record<string, RouteAclMeta> = {
   // Page-1 PID lookup therefore needs its own resource-scoped read endpoint instead of piggybacking
   // on PROC_PI_LIST:VIEW.
   "GET:/api/procurement/physical-inventory-resolve-count": { skipAcl: false, resourceCode: "PROC_PI_COUNT_ENTRY", action: "VIEW" },
+  // §149 — IN08 "Download Count Sheet": same access as IN08 itself.
+  "GET:/api/procurement/physical-inventory-count-sheet": { skipAcl: false, resourceCode: "PROC_PI_COUNT_ENTRY", action: "VIEW" },
+  "GET:/api/procurement/physical-inventory-count-sheet/locations": { skipAcl: false, resourceCode: "PROC_PI_COUNT_ENTRY", action: "VIEW" },
   "GET:/api/procurement/physical-inventory-resolve-recount": { skipAcl: false, resourceCode: "PROC_PI_RECOUNT", action: "VIEW" },
 
   // ── Procurement: Opening Stock ────────────────────────────────────────────

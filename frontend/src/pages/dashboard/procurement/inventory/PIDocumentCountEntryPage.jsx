@@ -31,6 +31,7 @@ import {
   resolvePIDByNumberForCount,
 } from "../procurementApi.js";
 import PIDNumberEntryStep from "./PIDNumberEntryStep.jsx";
+import CountSheetDownloadModal from "./CountSheetDownloadModal.jsx";
 import { getPIStatusMeta } from "./piStatusPresentation.js";
 
 const PAGE_SIZE = 25;
@@ -208,6 +209,7 @@ export default function PIDocumentCountEntryPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [currentPage, setCurrentPage] = useState(0);
+  const [countSheetOpen, setCountSheetOpen] = useState(false);
 
   const detailQuery = useQuery({
     queryKey: ["procurement", "pi-count-workspace", id],
@@ -297,6 +299,7 @@ export default function PIDocumentCountEntryPage() {
   }
 
   const loading = detailQuery.isLoading;
+  const countSheetAction = { key: "count-sheet", label: "Download Count Sheet", tone: "neutral", onClick: () => setCountSheetOpen(true) };
 
   return (
     <ErpScreenScaffold
@@ -323,8 +326,10 @@ export default function PIDocumentCountEntryPage() {
           disabled: saving || pendingEntries.length === 0 || isFullyLocked,
         },
         { key: "review", label: "Open Review / Submit", tone: "neutral", onClick: openDetail },
-      ] : []}
+        countSheetAction,
+      ] : [countSheetAction]}
     >
+      {countSheetOpen ? <CountSheetDownloadModal onClose={() => setCountSheetOpen(false)} /> : null}
       {!id ? (
         <PIDNumberEntryStep
           heading="Enter PID number"

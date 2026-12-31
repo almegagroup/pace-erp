@@ -323,6 +323,10 @@ import {
   submitPIDForApprovalHandler,
 } from "../_core/procurement/physical_inventory.handlers.ts";
 import {
+  getPICountSheetHandler,
+  listPICountSheetLocationsHandler,
+} from "../_core/procurement/pid_count_sheet.handlers.ts";
+import {
   cancelLocationTransferRequestHandler,
   createLocationTransferRequestHandler,
   getLocationTransferRequestHandler,
@@ -760,6 +764,10 @@ export async function dispatchProcurementRoutes(
       return await listStockStatusChangePostingsHandler(req, ctx);
     // MI04/MI05 standalone entry — resolve a typed PID number to its id before either page's
     // own Page 2 loads. Hyphenated, non-slash-nested path, same reason as the two siblings above.
+    case "GET:/api/procurement/physical-inventory-count-sheet":
+      return await getPICountSheetHandler(req, ctx);
+    case "GET:/api/procurement/physical-inventory-count-sheet/locations":
+      return await listPICountSheetLocationsHandler(req, ctx);
     case "GET:/api/procurement/physical-inventory-resolve":
       return await resolvePIDByNumberHandler(req, ctx);
     case "GET:/api/procurement/physical-inventory-resolve-count":

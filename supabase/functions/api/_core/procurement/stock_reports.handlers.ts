@@ -296,7 +296,7 @@ async function buildOpeningStockPoTypeMap(docs: JsonRecord[]): Promise<Map<strin
 // the row used to leak out as a batch/Packing-PO line (found live 2026-10-07,
 // CMP003 54250607320). An SKU is made by exactly one production type, so the
 // material-level answer is the same for every one of its ledger rows.
-async function loadMtsFgMaterialIds(companyId: string, materialIds: string[]): Promise<Set<string>> {
+export async function loadMtsFgMaterialIds(companyId: string, materialIds: string[]): Promise<Set<string>> {
   const result = new Set<string>();
   if (materialIds.length === 0) return result;
   const { data: mtsOpeningDocs, error: openingDocError } = await serviceRoleClient

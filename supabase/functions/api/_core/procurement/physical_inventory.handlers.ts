@@ -303,7 +303,7 @@ async function assertPIDCompanyEditAccess(ctx: ProcurementHandlerContext, compan
   return assertPIDCompanyActionAccess(ctx, companyId, "EDIT");
 }
 
-async function assertPIDCompanyResourceAccess(
+export async function assertPIDCompanyResourceAccess(
   ctx: ProcurementHandlerContext,
   companyId: string,
   resourceCode: string,
@@ -315,7 +315,7 @@ async function assertPIDCompanyResourceAccess(
   if (!allowed) throw new Error("PI_SCOPE_VIOLATION");
 }
 
-async function listPIScopedCompanyIds(ctx: ProcurementHandlerContext): Promise<string[] | null> {
+export async function listPIScopedCompanyIds(ctx: ProcurementHandlerContext): Promise<string[] | null> {
   if (isCompanyScopeAdminBypass(ctx)) {
     return null;
   }
@@ -370,7 +370,7 @@ async function getProcessOrderPoTypeByBatch(batchNumbers: string[]): Promise<Map
   return new Map(data.map((row) => [String(row.batch_number), row]));
 }
 
-async function getPackingOrdersByIds(packingOrderIds: string[]): Promise<Map<string, JsonRecord>> {
+export async function getPackingOrdersByIds(packingOrderIds: string[]): Promise<Map<string, JsonRecord>> {
   if (packingOrderIds.length === 0) return new Map();
   let data: JsonRecord[];
   try {
@@ -440,7 +440,7 @@ async function getUniqueFinalPackingOrderIdByProcessOrderIds(
  * not IN03's arbitrary multi-filter report shape. If IN03's resolver logic changes, re-check this
  * stays consistent, but do not blindly import IN03's heavier machinery here.
  */
-async function getBookSnapshotsForMaterial(
+export async function getBookSnapshotsForMaterial(
   companyId: string,
   storageLocationId: string,
   materialId: string,

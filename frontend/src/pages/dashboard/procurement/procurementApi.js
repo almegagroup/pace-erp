@@ -2142,3 +2142,12 @@ export function getMtsLocationPolicy(params) {
 export function saveMtsLocationPolicy(data) {
   return fetchProcurement("POST", "/api/procurement/mts-requirement/location-policy", data);
 }
+
+// §149 — IN08 "Download Count Sheet". Neither response has a `data` key, so both arrive as-is.
+export function listPICountSheetLocations() {
+  return fetchProcurement("GET", "/api/procurement/physical-inventory-count-sheet/locations");
+}
+
+export function getPICountSheet(params) {
+  return fetchProcurement("GET", "/api/procurement/physical-inventory-count-sheet", null, params);
+}
