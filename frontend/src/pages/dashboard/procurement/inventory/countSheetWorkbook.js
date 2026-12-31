@@ -9,6 +9,8 @@ const MANUAL = 100;
 const LAST = FIRST + TOTAL - 1;
 const MANUAL_START = LAST - MANUAL + 1;
 const MATCH_CAP = 60;
+// A cancelled tag is entered as this "item" (§149.6).
+const CANCEL = "Cancel";
 
 const HEADER_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F3864" } };
 const MANUAL_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF2CC" } };
@@ -49,8 +51,9 @@ export function countSheetFileNames(sheet, date = new Date()) {
 }
 
 export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
-  const items = prepareItems(sheet.items ?? []);
-  const count = Math.max(items.length, 1);
+  const cancelItem = { key: CANCEL, description: CANCEL, item_type: "", uoms: [], batches: [], lots: [] };
+  const items = [cancelItem, ...prepareItems(sheet.items ?? [])];
+  const count = items.length;
   const location = sheet.location_code;
 
   const workbook = new ExcelJS.Workbook();
@@ -109,16 +112,16 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
   const uomList = `Items!$W$1:$W$${Math.max(allUoms.length, 1)}`;
 
   // ── Count tab ────────────────────────────────────────────────────────────
-  main.mergeCells("A1:M1");
-  main.mergeCells("A2:M2");
+  main.mergeCells("A1:C1");
+  main.mergeCells("A2:C2");
   main.getCell("A1").value = `${location}  |  To find an item: type a few letters in Item Name > press Ctrl+Enter > press Alt + Down Arrow.  For the full list: click the arrow on an empty cell.`;
-  main.getCell("A2").value = `Item not in the system: type it in rows ${MANUAL_START - FIRST + 1}-${TOTAL} (yellow area) below.  Do not repeat a Tag Number.`;
+  main.getCell("A2").value = `Red cell = fill it next. Cancelled tag: choose "${CANCEL}" in Item Name. Item not in the system: type it in rows ${MANUAL_START - FIRST + 1}-${TOTAL} (yellow area). Do not repeat a Tag Number.`;
   for (const address of ["A1", "A2"]) {
-    main.getCell(address).font = { bold: true, size: 11, color: { argb: "FF9C0006" } };
+    main.getCell(address).font = { bold: true, size: 9, color: { argb: "FF9C0006" } };
     main.getCell(address).alignment = { wrapText: true, vertical: "middle" };
   }
-  main.getRow(1).height = 22;
-  main.getRow(2).height = 22;
+  main.getRow(1).height = 52;
+  main.getRow(2).height = 52;
 
   const headers = ["Sl No", "Tag Number", "Item Name", "Description", "Batch Number", "Packing PO Number", "Item Type", "SLoc", "Audit Qty", "UoM", "Base Qty", "Base UoM", "Status"];
   const widths = [7, 14, 32, 36, 27, 19, 10, 8, 13, 8, 14, 9, 14];
@@ -147,11 +150,11 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
     }
     main.getCell(`A${r}`).value = { formula: `IF($C${r}="","",SUMPRODUCT(--($C$${FIRST}:$C${r}<>"")))` };
     main.getCell(`D${r}`).value = whenItem(`INDEX(${itemColumn("B")},$N${r})&""`);
-    main.getCell(`G${r}`).value = whenItem(`INDEX(${itemColumn("C")},$N${r})`);
+    main.getCell(`G${r}`).value = whenItem(`INDEX(${itemColumn("C")},$N${r})&""`);
     main.getCell(`H${r}`).value = location;
     main.getCell(`J${r}`).value = whenItem(`IF(INDEX(${itemColumn("D")},$N${r})=1,INDEX(${itemColumn("E")},$N${r}),"")`);
     main.getCell(`N${r}`).value = { formula: `IF($C${r}="","",IFERROR(MATCH($C${r},ItemList,0),""))` };
-    main.getCell(`O${r}`).value = { formula: `IF($C${r}="","",$C${r}&"|"&$E${r}&"|"&$F${r}&"|"&$J${r}&"|"&$M${r})` };
+    main.getCell(`O${r}`).value = { formula: `IF(OR($C${r}="",$C${r}="${CANCEL}"),"",$C${r}&"|"&$E${r}&"|"&$F${r}&"|"&$J${r}&"|"&$M${r})` };
     const escaped = `SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($O${r},"~","~~"),"*","~*"),"?","~?")`;
     main.getCell(`P${r}`).value = {
       formula: `IF($O${r}="","",IF(MATCH(${escaped},$O$${FIRST}:$O${r},0)=${n + 1},MAX($P$3:$P${r - 1})+1,INDEX($P$${FIRST}:$P${r},MATCH(${escaped},$O$${FIRST}:$O${r},0))))`,
@@ -165,6 +168,13 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
     };
     main.getCell(`K${r}`).value = { formula: `IF(OR($I${r}="",NOT(ISNUMBER($Q${r}))),"",$I${r}*$Q${r})` };
     main.getCell(`L${r}`).value = whenItem(`INDEX(${itemColumn("V")},$N${r})`);
+    main.getCell(`R${r}`).value = { formula: `IF(OR($B${r}<>"",$C${r}<>"",$E${r}<>"",$F${r}<>"",$I${r}<>"",$M${r}<>""),1,0)` };
+    const isNext = r === FIRST ? "TRUE" : `OR($R${r}=1,AND($R${r - 1}=1,$S${r - 1}=""))`;
+    const batches = `IF($N${r}="",0,INDEX(${itemColumn("T")},$N${r}))`;
+    main.getCell(`S${r}`).value = {
+      formula: `IF(NOT(${isNext}),"",IF($B${r}="","B",IF($C${r}="","C",IF($C${r}="${CANCEL}","",IF(AND(${batches}>0,$E${r}=""),"E",IF(AND($F${r}="",COUNTIF(Lots!$A:$A,$C${r}&"|"&$E${r})>0),"F",IF($I${r}="","I",IF($J${r}="","J",IF($M${r}="","M","")))))))))`,
+    };
+
     helper.getCell(helperRow, 1).value = { formula: `IF(OR(Count!$C${r}="",Count!$N${r}<>""),0,1)` };
     for (let k = 1; k <= MATCH_CAP; k += 1) {
       helper.getCell(helperRow, k + 1).value = {
@@ -172,7 +182,7 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
       };
     }
   }
-  for (const col of [14, 15, 16, 17]) main.getColumn(col).hidden = true;
+  for (const col of [14, 15, 16, 17, 18, 19]) main.getColumn(col).hidden = true;
   if (!items.some((item) => item.batches.length > 0)) main.getColumn(5).hidden = true;
   if (!items.some((item) => item.lots.length > 0)) main.getColumn(6).hidden = true;
 
@@ -198,12 +208,14 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
     main.addConditionalFormatting({ ref, rules: [{ type: "expression", priority: priority++, formulae: [formula], style: fill(argb) }] });
   };
   highlight(`B${f}:B${LAST}`, `AND($B${f}<>"",COUNTIF($B$${f}:$B$${LAST},$B${f})>1)`, "FFFF7C80");
+  highlight(`A${f}:M${LAST}`, `$C${f}="${CANCEL}"`, "FFFFA500");
+  for (const col of ["B", "C", "E", "F", "I", "J", "M"]) highlight(`${col}${f}:${col}${LAST}`, `$S${f}="${col}"`, "FFFF4B4B");
   highlight(`A${f}:M${MANUAL_START - 1}`, `AND($C${f}<>"",$N${f}="")`, "FFF4B6B6");
   highlight(`A${MANUAL_START}:M${LAST}`, `AND($C${MANUAL_START}<>"",$N${MANUAL_START}="")`, "FFF8CBAD");
   highlight(`E${f}:E${LAST}`, `AND($N${f}<>"",$E${f}<>"",ISNA(MATCH($E${f},OFFSET(Batches!$A$1,$N${f}-1,0,1,MAX(1,INDEX(${itemColumn("T")},$N${f}))),0)))`, "FFF4B084");
   highlight(`F${f}:F${LAST}`, `AND($N${f}<>"",$F${f}<>"",ISNA(MATCH($F${f},OFFSET(PPOs!$A$1,$N${f}-1,0,1,MAX(1,INDEX(${itemColumn("U")},$N${f}))),0)))`, "FFF4B084");
   highlight(`J${f}:J${LAST}`, `AND($N${f}<>"",$J${f}<>"",ISNA(MATCH($J${f},OFFSET(Items!$E$1,$N${f}-1,0,1,INDEX(${itemColumn("D")},$N${f})),0)))`, "FFF4B084");
-  highlight(`K${f}:K${LAST}`, `AND($I${f}<>"",$N${f}<>"",$K${f}="")`, "FFF4B084");
+  highlight(`K${f}:K${LAST}`, `AND($I${f}<>"",$N${f}<>"",$C${f}<>"${CANCEL}",$K${f}="")`, "FFF4B084");
 
   // ── Summary tab ──────────────────────────────────────────────────────────
   const columns = [["Item Name", "C", 32], ["Description", "D", 36], ["Item Type", "G", 10], ["Batch Number", "E", 27], ["Packing PO Number", "F", 19], ["UoM", "J", 8], ["Status", "M", 14], ["Audit Qty", "I", 16], ["Base Qty", "K", 16], ["Base UoM", "L", 10]];

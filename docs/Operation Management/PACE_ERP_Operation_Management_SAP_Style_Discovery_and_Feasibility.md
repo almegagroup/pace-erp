@@ -26369,3 +26369,8 @@ Base units in one of the chosen UoM:
 
 Summary tab adds Base Qty (SUMIFS) and Base UoM after Audit Qty; a group with any counted row lacking base qty shows blank, never a partial total.
 
+### 149.6 Next-cell highlight and Cancel tag (business owner, 2026-12-31)
+- In a row, the first cell still to be filled is red, one at a time: Tag Number, Item Name, Batch Number, Packing PO Number (only where the item / batch has them), Audit Qty, UoM (when not auto-filled), Status.
+- Row 4 starts with Tag Number red; when a row is complete the next row's Tag Number turns red. A row left half-filled keeps its red cell.
+- Item Name offers `Cancel` for a cancelled tag: Description `Cancel`, whole row orange, nothing else required, not counted in the Summary.
+
