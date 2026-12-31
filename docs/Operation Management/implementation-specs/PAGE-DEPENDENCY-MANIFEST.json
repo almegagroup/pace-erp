@@ -3477,8 +3477,24 @@
   },
   {
     "page": "frontend/src/pages/dashboard/procurement/inventory/PIDocumentCountEntryPage.jsx",
-    "dependencyCount": 3,
+    "dependencyCount": 5,
     "deps": [
+      {
+        "fn": "listPICountSheetLocations",
+        "method": "GET",
+        "path": "/api/procurement/physical-inventory-count-sheet/locations",
+        "resourceCode": "PROC_PI_COUNT_ENTRY",
+        "action": "VIEW",
+        "skipAcl": false
+      },
+      {
+        "fn": "getPICountSheet",
+        "method": "GET",
+        "path": "/api/procurement/physical-inventory-count-sheet",
+        "resourceCode": "PROC_PI_COUNT_ENTRY",
+        "action": "VIEW",
+        "skipAcl": false
+      },
       {
         "fn": "getPICountWorkspace",
         "method": "GET",
