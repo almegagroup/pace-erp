@@ -156,9 +156,15 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
     main.getCell(`N${r}`).value = { formula: `IF($C${r}="","",IFERROR(MATCH($C${r},ItemList,0),""))` };
     main.getCell(`O${r}`).value = { formula: `IF(OR($C${r}="",$C${r}="${CANCEL}"),"",$C${r}&"|"&$E${r}&"|"&$F${r}&"|"&$J${r}&"|"&$M${r})` };
     const escaped = `SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($O${r},"~","~~"),"*","~*"),"?","~?")`;
-    main.getCell(`P${r}`).value = {
-      formula: `IF($O${r}="","",IF(MATCH(${escaped},$O$${FIRST}:$O${r},0)=${n + 1},MAX($P$3:$P${r - 1})+1,INDEX($P$${FIRST}:$P${r},MATCH(${escaped},$O$${FIRST}:$O${r},0))))`,
-    };
+    // T marks the first row of each group; P is the group's place in ascending order (§149.7).
+    main.getCell(`T${r}`).value = { formula: `IF($O${r}="",0,IF(MATCH(${escaped},$O$${FIRST}:$O${r},0)=${n + 1},1,0))` };
+    // Column by column (Item, Batch, Packing PO, UoM, Status), so "DYN" comes before "DYN M70".
+    const whole = (col) => `$${col}$${FIRST}:$${col}$${LAST}`;
+    const before = ["C", "E", "F", "J", "M"].reduceRight(
+      (rest, col) => `((${whole(col)}<$${col}${r})+(${whole(col)}=$${col}${r})*${rest})`,
+      "0",
+    );
+    main.getCell(`P${r}`).value = { formula: `IF($O${r}="","",SUMPRODUCT((${whole("T")}=1)*${before})+1)` };
     // Q = base units in one of the chosen UoM: the Packing PO's fill for the outer unit,
     // otherwise the material's own conversion. Blank when neither knows it.
     const generic = `IFERROR(1/(1/INDEX(Factors!$A$1:$R$${count},$N${r},MATCH($J${r},OFFSET(Items!$E$1,$N${r}-1,0,1,INDEX(${itemColumn("D")},$N${r})),0))),"")`;
@@ -182,7 +188,7 @@ export async function buildCountSheetWorkbook(ExcelJS, sheet, password) {
       };
     }
   }
-  for (const col of [14, 15, 16, 17, 18, 19]) main.getColumn(col).hidden = true;
+  for (const col of [14, 15, 16, 17, 18, 19, 20]) main.getColumn(col).hidden = true;
   if (!items.some((item) => item.batches.length > 0)) main.getColumn(5).hidden = true;
   if (!items.some((item) => item.lots.length > 0)) main.getColumn(6).hidden = true;
 
