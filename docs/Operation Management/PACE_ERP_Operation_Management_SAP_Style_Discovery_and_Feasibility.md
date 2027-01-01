@@ -18606,6 +18606,10 @@ modal response দেয় না (§119.9 সিদ্ধান্ত ২ — 
 
 ---
 
+### 119.19 — IN01 Location-wise: several locations in one go (business owner, 2027-01-01)
+
+Location-wise mode allows ticking several storage locations of one company. Create makes one PID per location (same count date, posting date and options) by calling the existing create once per location; no backend change. A location that fails (for example, blocked material) is listed with its reason; the others are still created.
+
 ## Section 120 — MTEST/ZTEST Full Redesign: Two-Order Model, Pack BOM 001 Reusable PM Templates, Batch Number Per-Company Format (✅ DESIGN LOCKED — 2026-08-15, IMPLEMENTATION NOT STARTED)
 
 **প্রেক্ষাপট:** locked module sequence অনুযায়ী (CLAUDE.md §6) IN01/PID সম্পূর্ণ হওয়ার পরের ধাপ।

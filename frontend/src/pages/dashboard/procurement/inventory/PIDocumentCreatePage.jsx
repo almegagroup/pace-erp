@@ -1,7 +1,8 @@
 /*
  * PIDocumentCreatePage — MI01, §119.4/§119.7/§119.12/§119.13.
  * Dedicated Create page (not a List-page side panel — FG/SFG batch/PO + multi-location
- * selection is too complex for that). LOCATION_WISE sweeps one location; ITEM_WISE lets the
+ * selection is too complex for that). LOCATION_WISE sweeps each chosen location (one PID per
+ * location, all of one company); ITEM_WISE lets the
  * Auditor search a material, see its stock across EVERY location (§119.12 correction — one PID
  * can now span multiple locations), and stage rows before actually creating the document.
  */
@@ -23,6 +24,7 @@ import {
   MASTER_PICKER_FETCH_LIMIT,
   useMaterialOptionsQuery,
 } from "../../../../hooks/queries/useOmMasterQueries.js";
+import StorageLocationMultiSelect from "./StorageLocationMultiSelect.jsx";
 
 const PI_MATERIAL_TYPES = new Set(["RM", "PM", "INT", "SFG", "FG"]);
 const STOCK_TYPES = ["UNRESTRICTED", "QUALITY_INSPECTION", "BLOCKED"];
@@ -83,7 +85,10 @@ export default function PIDocumentCreatePage() {
   const { runtimeContext } = useMenu();
   const [companyId, setCompanyId] = useState(() => resolveDefaultTransactionCompanyId(runtimeContext));
   const [mode, setMode] = useState("LOCATION_WISE");
-  const [storageLocationId, setStorageLocationId] = useState("");
+  const [storageLocationIds, setStorageLocationIds] = useState([]);
+  // LOCATION_WISE with several locations: one row per location once Create PID has run.
+  const [results, setResults] = useState([]);
+  const [progress, setProgress] = useState("");
   const [countDate, setCountDate] = useState(new Date().toISOString().slice(0, 10));
   const [postingDate, setPostingDate] = useState(new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState("");
@@ -134,7 +139,8 @@ export default function PIDocumentCreatePage() {
   }, [companyId]);
 
   useEffect(() => {
-    setStorageLocationId("");
+    setStorageLocationIds([]);
+    setResults([]);
     setSearchMaterialId("");
     setBreakdown(null);
     setCheckedKeys({});
@@ -153,16 +159,16 @@ export default function PIDocumentCreatePage() {
       setStagedItems([]);
       return;
     }
-    setStorageLocationId("");
+    setStorageLocationIds([]);
+    setResults([]);
   }, [mode]);
 
   useEffect(() => {
-    if (!storageLocationId) return;
-    const stillExists = locations.some((row) => String(row.id || "") === String(storageLocationId));
-    if (!stillExists) {
-      setStorageLocationId("");
-    }
-  }, [locations, storageLocationId]);
+    setStorageLocationIds((current) => {
+      const kept = current.filter((id) => locations.some((row) => String(row.id || "") === String(id)));
+      return kept.length === current.length ? current : kept;
+    });
+  }, [locations]);
 
   const locationOptions = useMemo(
     () => locations.map((row) => ({ value: row.id, label: `${row.code ?? row.storage_location_code ?? row.id} — ${row.name ?? row.storage_location_name ?? ""}`.trim() })),
@@ -239,16 +245,22 @@ export default function PIDocumentCreatePage() {
   }
 
   const canCreate = companyId && countDate && postingDate
-    && (mode === "LOCATION_WISE" ? Boolean(storageLocationId) : stagedItems.length > 0);
+    && (mode === "LOCATION_WISE" ? storageLocationIds.length > 0 : stagedItems.length > 0);
   const headerReady = Boolean(companyId && countDate && postingDate);
-  const scopeReady = mode === "LOCATION_WISE" ? Boolean(storageLocationId) : stagedItems.length > 0;
-  const selectedLocationLabel = locationOptions.find((option) => option.value === storageLocationId)?.label ?? "—";
+  const scopeReady = mode === "LOCATION_WISE" ? storageLocationIds.length > 0 : stagedItems.length > 0;
+  // List order, so the PID numbers run in the same order as the location codes.
+  const selectedLocations = locationOptions.filter((option) => storageLocationIds.includes(option.value));
 
   useScreenBackInterceptor(() => {
-    if (page <= 1) return false;
+    if (page <= 1 || results.length > 0) return false;
     setPage((current) => Math.max(1, current - 1));
     return true;
   });
+
+  function openPID(id) {
+    openScreen(OPERATION_SCREENS.PROC_PI_DETAIL.screen_code, { context: { id } });
+    navigate(`/dashboard/procurement/physical-inventory/${encodeURIComponent(id)}`);
+  }
 
   async function handleCreate() {
     setError("");
@@ -257,30 +269,45 @@ export default function PIDocumentCreatePage() {
       return;
     }
     setSaving(true);
-    try {
-      const payload = {
-        company_id: companyId,
-        mode,
-        count_date: countDate,
-        posting_date: postingDate,
-        notes: notes.trim() || null,
-        is_opening_stock_source: isOpeningStockSource,
-        ...(mode === "LOCATION_WISE"
-          ? { storage_location_id: storageLocationId, ignore_zero_stock: ignoreZeroStock }
-          : { items: stagedItems.map((row) => ({ material_id: row.material_id, stock_type: row.stock_type, storage_location_id: row.storage_location_id })) }),
-      };
-      const created = await createPIDocument(payload);
-      if (created?.id) {
-        openScreen(OPERATION_SCREENS.PROC_PI_DETAIL.screen_code, { context: { id: created.id } });
-        navigate(`/dashboard/procurement/physical-inventory/${encodeURIComponent(created.id)}`);
+    const base = {
+      company_id: companyId,
+      mode,
+      count_date: countDate,
+      posting_date: postingDate,
+      notes: notes.trim() || null,
+      is_opening_stock_source: isOpeningStockSource,
+    };
+    // One create request per PID: each location-wise PID covers exactly one location.
+    const requests = mode === "LOCATION_WISE"
+      ? selectedLocations.map((location) => ({
+        location,
+        payload: { ...base, storage_location_id: location.value, ignore_zero_stock: ignoreZeroStock },
+      }))
+      : [{
+        location: null,
+        payload: { ...base, items: stagedItems.map((row) => ({ material_id: row.material_id, stock_type: row.stock_type, storage_location_id: row.storage_location_id })) },
+      }];
+    const outcome = [];
+    // DEPENDENT: one at a time, so PID numbers follow location order; a failed location does not stop the rest.
+    for (const [index, request] of requests.entries()) {
+      if (requests.length > 1) setProgress(`${index + 1}/${requests.length}`);
+      try {
+        const created = await createPIDocument(request.payload);
+        outcome.push({ key: request.location?.value ?? "single", location: request.location?.label ?? "", id: created?.id ?? null, document_number: created?.document_number ?? "", error: "" });
+      } catch (saveError) {
+        // §119.9 — a blocked material surfaces which PID document owns the block.
+        const message = saveError instanceof Error ? saveError.message : "PI_CREATE_FAILED";
+        outcome.push({ key: request.location?.value ?? "single", location: request.location?.label ?? "", id: null, document_number: "", error: normalizeCreateErrorMessage(message, mode) });
       }
-    } catch (saveError) {
-      // §119.9 — a blocked material surfaces which PID document owns the block.
-      const message = saveError instanceof Error ? saveError.message : "PI_CREATE_FAILED";
-      setError(normalizeCreateErrorMessage(message, mode));
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
+    setProgress("");
+    if (requests.length === 1) {
+      if (outcome[0].id) openPID(outcome[0].id);
+      else setError(outcome[0].error || "PID create failed.");
+      return;
+    }
+    setResults(outcome);
   }
 
   return (
@@ -293,7 +320,7 @@ export default function PIDocumentCreatePage() {
           key: "pi-create-stage",
           tone: "info",
           message: mode === "LOCATION_WISE"
-            ? "MI01 Location-wise: choose the company and one storage location, then create the PID scope in one step."
+            ? "MI01 Location-wise: choose the company and storage location(s). Each location gets its own PID."
             : mode === "ITEM_WISE"
               ? "MI01 Item-wise: search a material, pick the exact location rows you want, stage them, then create the PID."
               : "MI01 Manual item-wise: choose a company-mapped material, storage location, and stock type, stage multiple rows, then create the PID.",
@@ -302,10 +329,10 @@ export default function PIDocumentCreatePage() {
       actions={[
         {
           key: "back",
-          label: page === 1 ? "Back To List" : "Back",
+          label: page === 1 || results.length > 0 ? "Back To List" : "Back",
           tone: "neutral",
           onClick: () => {
-            if (page > 1) {
+            if (page > 1 && results.length === 0) {
               setPage((current) => Math.max(1, current - 1));
               return;
             }
@@ -329,10 +356,10 @@ export default function PIDocumentCreatePage() {
         }] : []),
         {
           key: "create",
-          label: saving ? "Creating..." : "Create PID",
+          label: saving ? `Creating ${progress}...` : selectedLocations.length > 1 && mode === "LOCATION_WISE" ? `Create ${selectedLocations.length} PIDs` : "Create PID",
           tone: "primary",
           onClick: () => void handleCreate(),
-          disabled: saving || !canCreate || page !== 3,
+          disabled: saving || !canCreate || page !== 3 || results.length > 0,
         },
       ]}
     >
@@ -390,24 +417,15 @@ export default function PIDocumentCreatePage() {
               />
             </label>
             {mode === "LOCATION_WISE" ? (
-              <label className="grid gap-1 text-xs font-semibold text-slate-700 xl:col-span-2">
-                Storage Location <span className="text-rose-500">*</span>
-                <select
-                  value={storageLocationId}
-                  onChange={(event) => setStorageLocationId(event.target.value)}
-                  className="h-8 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-sky-500"
-                >
-                  <option value="">Select storage location</option>
-                  {locationOptions.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
+              <div className="grid gap-1 text-xs font-semibold text-slate-700 xl:col-span-2">
+                <span>Storage Location <span className="text-rose-500">*</span></span>
+                <StorageLocationMultiSelect options={locationOptions} value={storageLocationIds} onChange={setStorageLocationIds} />
                 {companyId && locationOptions.length === 0 ? (
                   <span className="text-[11px] font-normal text-amber-700">
                     No active storage location is currently available for the selected company.
                   </span>
                 ) : null}
-              </label>
+              </div>
             ) : null}
           </div>
           <div className="mt-3 grid gap-3 md:grid-cols-2">
@@ -462,21 +480,12 @@ export default function PIDocumentCreatePage() {
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 <ErpFieldPreview label="Company" value={companyId ? "Resolved" : "—"} />
                 <ErpFieldPreview label="Mode" value="Location-wise" />
-                <ErpFieldPreview label="Ready" value={storageLocationId ? "Yes" : "No"} caption="Choose one storage location" />
+                <ErpFieldPreview label="Ready" value={scopeReady ? "Yes" : "No"} caption="One PID per location" />
               </div>
-              <label className="grid max-w-xl gap-1 text-xs font-semibold text-slate-700">
-                Storage Location <span className="text-rose-500">*</span>
-                <select
-                  value={storageLocationId}
-                  onChange={(event) => setStorageLocationId(event.target.value)}
-                  className="h-8 w-full border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-sky-500"
-                >
-                  <option value="">Select storage location</option>
-                  {locationOptions.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-              </label>
+              <div className="grid max-w-xl gap-1 text-xs font-semibold text-slate-700">
+                <span>Storage Location <span className="text-rose-500">*</span></span>
+                <StorageLocationMultiSelect options={locationOptions} value={storageLocationIds} onChange={setStorageLocationIds} />
+              </div>
               <label className="flex items-start gap-2 text-sm text-slate-700">
                 <input
                   type="checkbox"
@@ -632,7 +641,7 @@ export default function PIDocumentCreatePage() {
           </ErpSectionCard>
         ) : null}
 
-        {page === 3 ? (
+        {page === 3 && results.length === 0 ? (
           <ErpSectionCard eyebrow="Page 3" title="Review Before Create">
             <div className="grid gap-4">
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
@@ -644,7 +653,7 @@ export default function PIDocumentCreatePage() {
               {mode === "LOCATION_WISE" ? (
                 <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                   <ErpFieldPreview label="Scope Mode" value="Location-wise" />
-                  <ErpFieldPreview label="Storage Location" value={selectedLocationLabel} />
+                  <ErpFieldPreview label="Storage Location" value={selectedLocations.map((option) => option.label).join(", ") || "—"} />
                   <ErpFieldPreview label="Ignore Zero Stock" value={ignoreZeroStock ? "Yes" : "No"} />
                 </div>
               ) : (
@@ -670,6 +679,31 @@ export default function PIDocumentCreatePage() {
                 </div>
               ) : null}
             </div>
+          </ErpSectionCard>
+        ) : null}
+
+        {results.length > 0 ? (
+          <ErpSectionCard eyebrow="Result" title={`${results.filter((row) => row.id).length} of ${results.length} PIDs created`}>
+            <ErpDenseGrid
+              columns={[
+                { key: "document_number", label: "PID Number", width: "140px", render: (row) => row.document_number || "—" },
+                { key: "location", label: "Storage Location", width: "280px" },
+                { key: "error", label: "Status", render: (row) => (row.id ? "Created" : <span className="text-rose-700">{row.error}</span>) },
+                {
+                  key: "open",
+                  label: "",
+                  width: "80px",
+                  render: (row) => (row.id ? (
+                    <button type="button" onClick={() => openPID(row.id)} className="text-xs font-semibold text-sky-700">
+                      Open
+                    </button>
+                  ) : null),
+                },
+              ]}
+              rows={results}
+              rowKey={(row) => row.key}
+              maxHeight="360px"
+            />
           </ErpSectionCard>
         ) : null}
       </div>
