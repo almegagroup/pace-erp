@@ -19,6 +19,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import UomQuantityInput from "../../../../components/forms/UomQuantityInput.jsx";
+import { formatCountedQty } from "./piCountDisplay.js";
 import ErpDenseGrid from "../../../../components/data/ErpDenseGrid.jsx";
 import ErpPaginationStrip from "../../../../components/ErpPaginationStrip.jsx";
 import ErpScreenScaffold from "../../../../components/templates/ErpScreenScaffold.jsx";
@@ -77,10 +78,9 @@ function CompactMetaCell({ label, value, caption = "" }) {
 // book_qty — the counter is still blindly counting the actual number of packs).
 function PackCountCell({ row, canEdit, edit, onEditChange, disabled }) {
   const isPosted = Boolean(row.posted_stock_document_id);
-  const hasCount = row.physical_qty !== null && row.physical_qty !== undefined;
 
   if (!canEdit || isPosted) {
-    return <span className="text-sm text-slate-600">{hasCount ? `${row.physical_qty} ${row.base_uom_code ?? ""}` : "Not counted"}</span>;
+    return <span className="text-sm text-slate-600">{formatCountedQty(row)}</span>;
   }
 
   const isZero = edit?.isZeroStock ?? false;
@@ -154,7 +154,7 @@ function BlindCountCell({ row, canEdit, edit, onEditChange, disabled }) {
   const hasCount = row.physical_qty !== null && row.physical_qty !== undefined;
 
   if (!canEdit || isPosted) {
-    return <span className="text-sm text-slate-600">{hasCount ? `${row.physical_qty} ${row.base_uom_code ?? ""}` : "Not counted"}</span>;
+    return <span className="text-sm text-slate-600">{formatCountedQty(row)}</span>;
   }
 
   const isZero = edit?.isZeroStock ?? false;

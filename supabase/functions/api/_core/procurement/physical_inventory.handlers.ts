@@ -1887,7 +1887,8 @@ export async function enterCountHandler(
         counted_by: ctx.auth_user_id,
         counted_at: new Date().toISOString(),
         is_recount_requested: false,
-        ...(enteredUomCode ? { entered_uom_code: enteredUomCode, entered_qty: enteredQty } : {}),
+        entered_uom_code: enteredUomCode,
+        entered_qty: enteredUomCode ? enteredQty : null,
       })
       .eq("id", itemId)
       .eq("document_id", documentId)
@@ -1953,7 +1954,8 @@ export async function changeCountHandler(
         counted_by: ctx.auth_user_id,
         counted_at: new Date().toISOString(),
         is_recount_requested: false,
-        ...(enteredUomCode ? { entered_uom_code: enteredUomCode, entered_qty: enteredQty } : {}),
+        entered_uom_code: enteredUomCode,
+        entered_qty: enteredUomCode ? enteredQty : null,
       })
       .eq("id", itemId)
       .eq("document_id", documentId)
@@ -2688,7 +2690,7 @@ export async function listPIDifferencesHandler(
     let itemQuery = serviceRoleClient
       .schema("erp_procurement")
       .from("physical_inventory_item")
-      .select("id, document_id, material_id, stock_type, storage_location_id, batch_number, packing_order_id, book_qty, physical_qty, difference_qty, base_uom_code, posted_stock_document_id, counted_by, counted_at")
+      .select("id, document_id, material_id, stock_type, storage_location_id, batch_number, packing_order_id, book_qty, physical_qty, difference_qty, base_uom_code, posted_stock_document_id, counted_by, counted_at, entered_qty, entered_uom_code")
       .in("document_id", documentIds);
     if (storageLocationIds.length > 0) itemQuery = itemQuery.in("storage_location_id", storageLocationIds);
     if (materialIds.length > 0) itemQuery = itemQuery.in("material_id", materialIds);
@@ -2721,22 +2723,25 @@ export async function listPIDifferencesHandler(
       matIds.length ? serviceRoleClient.schema("erp_master").from("material_master").select("id, pace_code, material_name, material_type, external_code, base_uom_code").in("id", matIds) : Promise.resolve({ data: [] as JsonRecord[] }),
       getPackingOrdersByIds(packingOrderIds),
       resolveUserDisplayNames(countedByIds),
-      matIds.length
-        ? serviceRoleClient.schema("erp_master").from("material_uom_conversion")
-          .select("material_id, to_uom_code, conversion_factor")
-          .in("material_id", matIds)
-          .eq("from_uom_code", "NOS")
-          .eq("active", true)
-        : Promise.resolve({ data: [] as JsonRecord[] }),
+      fetchInChunks<JsonRecord>(matIds, (chunk) =>
+        serviceRoleClient.schema("erp_master").from("material_uom_conversion")
+          .select("material_id, from_uom_code, to_uom_code, conversion_factor")
+          .in("material_id", chunk)
+          .eq("active", true)),
     ]);
     const companyMap = new Map(((companyRows.data ?? []) as JsonRecord[]).map((c) => [String(c.id), c]));
     const locationMap = new Map(((locationRows.data ?? []) as JsonRecord[]).map((l) => [String(l.id), l]));
     const materialMap = new Map(((materialRows.data ?? []) as JsonRecord[]).map((m) => [String(m.id), m]));
     const nosDisplayFactorByMaterialId = new Map<string, number>();
-    for (const conversion of (materialUomRows.data ?? []) as JsonRecord[]) {
+    const entryFactorByKey = new Map<string, number>();
+    for (const conversion of materialUomRows) {
       const material = materialMap.get(toTrimmedString(conversion.material_id));
       const factor = Number(conversion.conversion_factor ?? 0);
-      if (toTrimmedString(material?.base_uom_code) === "MTR"
+      if (factor > 0 && toTrimmedString(conversion.to_uom_code) === toTrimmedString(material?.base_uom_code)) {
+        entryFactorByKey.set(`${toTrimmedString(conversion.material_id)}|${toTrimmedString(conversion.from_uom_code)}`, factor);
+      }
+      if (toTrimmedString(conversion.from_uom_code) === "NOS"
+        && toTrimmedString(material?.base_uom_code) === "MTR"
         && toTrimmedString(conversion.to_uom_code) === toTrimmedString(material?.base_uom_code)
         && Number.isFinite(factor) && factor > 0) {
         nosDisplayFactorByMaterialId.set(toTrimmedString(conversion.material_id), factor);
@@ -2809,7 +2814,30 @@ export async function listPIDifferencesHandler(
       const valuationRate = item.posted_stock_document_id
         ? (postedRateByDocId.get(toTrimmedString(item.posted_stock_document_id)) ?? 0)
         : (pendingRateByCompanyKey.get(`${toTrimmedString(doc?.company_id)}|${toTrimmedString(item.material_id)}|${toTrimmedString(item.storage_location_id)}|${toUpperTrimmedString(item.stock_type)}`) ?? 0);
+      // The unit the count was typed in on IN08/IN09; book and difference are shown in it too.
+      // Pack-PO lines are counted as packs x per-pack qty, so their entry unit is PACK.
+      const perPack = Number(packingOrderMap.get(toTrimmedString(item.packing_order_id))?.fill_qty_per_pack ?? 0);
+      const typedUom = toTrimmedString(item.entered_uom_code);
+      const isCounted = item.physical_qty !== null && item.physical_qty !== undefined;
+      let entryUom: string | null = null;
+      let entryFactor = 1;
+      if (isCounted && perPack > 0) {
+        entryUom = "PACK";
+        entryFactor = perPack;
+      } else if (isCounted) {
+        const typedFactor = typedUom === toTrimmedString(item.base_uom_code)
+          ? 1
+          : entryFactorByKey.get(`${toTrimmedString(item.material_id)}|${typedUom}`);
+        entryUom = typedFactor ? typedUom : toTrimmedString(item.base_uom_code);
+        entryFactor = typedFactor || 1;
+      }
+      const toEntryQty = (quantity: number | null): number | null =>
+        entryUom === null || quantity === null ? null : Number((quantity / entryFactor).toFixed(4));
       return {
+        entry_book_qty: toEntryQty(parseNullableNumber(item.book_qty)),
+        entry_physical_qty: toEntryQty(parseNullableNumber(item.physical_qty)),
+        entry_difference_qty: toEntryQty(differenceQty),
+        entry_uom_code: entryUom,
         pi_document_id: doc?.id ?? null,
         pi_document_number: doc?.document_number ?? null,
         pi_status: doc?.status ?? null,

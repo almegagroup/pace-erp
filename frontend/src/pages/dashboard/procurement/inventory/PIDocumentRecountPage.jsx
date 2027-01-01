@@ -20,6 +20,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import UomQuantityInput from "../../../../components/forms/UomQuantityInput.jsx";
+import { formatCountedQty } from "./piCountDisplay.js";
 import ErpDenseGrid from "../../../../components/data/ErpDenseGrid.jsx";
 import ErpPaginationStrip from "../../../../components/ErpPaginationStrip.jsx";
 import ErpScreenScaffold from "../../../../components/templates/ErpScreenScaffold.jsx";
@@ -80,7 +81,7 @@ function RecountCell({ row, canEdit, edit, onEditChange, disabled }) {
   const hasCount = row.physical_qty !== null && row.physical_qty !== undefined;
 
   if (!canEdit || isPosted) {
-    return <span className="text-sm text-slate-600">{hasCount ? `${row.physical_qty} ${row.base_uom_code ?? ""}` : "Not counted"}</span>;
+    return <span className="text-sm text-slate-600">{formatCountedQty(row)}</span>;
   }
 
   // MI04 saves the actual count in base quantity. On MI05, convert that saved
@@ -122,8 +123,10 @@ function RecountCell({ row, canEdit, edit, onEditChange, disabled }) {
         </>
       ) : (
         <UomQuantityInput
-          key={row.id}
+          // Remount once conversions arrive, so the input opens in the unit the count was typed in.
+          key={`${row.id}:${conversionsQuery.isSuccess}`}
           baseUomCode={row.base_uom_code}
+          defaultUomCode={edit?.enteredUomCode ?? row.entered_uom_code}
           // fetchProcurement unwraps the endpoint's { data: [...] } envelope,
           // so the query result is already the conversion array.
           conversions={Array.isArray(conversionsQuery.data) ? conversionsQuery.data : []}
