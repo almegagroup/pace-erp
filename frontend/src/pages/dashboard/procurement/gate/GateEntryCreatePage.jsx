@@ -38,7 +38,7 @@ function addDaysIso(isoDate, days) {
 // Mirrors geDateMinimum() in gate_entry.handlers.ts.
 function geDateMinimum(today) {
   const rolling = addDaysIso(today, -20);
-  if (today > "2026-12-31") return rolling;
+  if (today > "2027-01-02") return rolling;
   return rolling < "2026-11-01" ? rolling : "2026-11-01";
 }
 

@@ -12,11 +12,11 @@ function equal(actual: unknown, expected: unknown, message: string) {
 }
 
 Deno.test("one shared backlog window governs VDC, Dependent Depot, and FG STO dispatches", () => {
-  equal(DISPATCH_BACKLOG_GRACE_PERIOD_END, "2026-12-31", "published cutoff");
-  equal(isDispatchBacklogGracePeriodOpen("2026-12-31"), true, "cutoff day remains available");
-  equal(isDispatchBacklogGracePeriodOpen("2027-01-01"), false, "Today-2 rule resumes the next day");
-  equal(canUseBacklogTallyDate("2026-12-31"), true, "every dispatch type follows the shared window");
-  equal(canUseBacklogTallyDate("2027-01-01"), false, "same day rule resumes the next day");
+  equal(DISPATCH_BACKLOG_GRACE_PERIOD_END, "2027-01-02", "published cutoff");
+  equal(isDispatchBacklogGracePeriodOpen("2027-01-02"), true, "cutoff day remains available");
+  equal(isDispatchBacklogGracePeriodOpen("2027-01-03"), false, "Today-2 rule resumes the next day");
+  equal(canUseBacklogTallyDate("2027-01-02"), true, "every dispatch type follows the shared window");
+  equal(canUseBacklogTallyDate("2027-01-03"), false, "same day rule resumes the next day");
 });
 
 Deno.test("Dependent Direct accepts a Tally Invoice Date from Today-2 through Today only", () => {
@@ -27,8 +27,8 @@ Deno.test("Dependent Direct accepts a Tally Invoice Date from Today-2 through To
   equal(isDdTallyDateWithinGrace("DEPENDENT_DEPOT", "2026-12-16", "2026-12-17"), false, "other types unchanged");
 });
 
-Deno.test("DD Dispatch Date: free back date to the 31st, then 2 days only", () => {
-  equal(isDdDispatchDateWithinGrace("2026-12-01", "2026-12-31"), true, "window open");
+Deno.test("DD Dispatch Date: free back date to 2 Jan, then 2 days only", () => {
+  equal(isDdDispatchDateWithinGrace("2026-11-01", "2027-01-02"), true, "window open");
   equal(isDdDispatchDateWithinGrace("2027-01-01", "2027-01-03"), true, "1st posts on the 3rd");
   equal(isDdDispatchDateWithinGrace("2027-01-01", "2027-01-04"), false, "1st does not post on the 4th");
   equal(isDdDispatchDateWithinGrace("2026-12-24", "2026-12-23"), false, "future rejected");

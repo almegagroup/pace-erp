@@ -10,7 +10,8 @@
 // Dependent Depot / FG STO PGIs still need their real historical dates.
 // Extended 2026-12-20 -> 2026-12-25 (business owner, 2026-12-23).
 // Extended 2026-12-25 -> 2026-12-31 (business owner, 2026-12-25).
-export const DISPATCH_BACKLOG_GRACE_PERIOD_END = "2026-12-31";
+// Reopened 2026-12-31 -> 2027-01-02 (business owner, 2027-01-01): November DD invoices still without PGI.
+export const DISPATCH_BACKLOG_GRACE_PERIOD_END = "2027-01-02";
 
 export function isDispatchBacklogGracePeriodOpen(todayIso: string): boolean {
   return todayIso <= DISPATCH_BACKLOG_GRACE_PERIOD_END;
