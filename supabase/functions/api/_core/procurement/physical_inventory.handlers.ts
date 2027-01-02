@@ -19,6 +19,7 @@ import { loadApproverWorkContextIds, matchesApprover, pickScopedApproverRules } 
 import { fetchAllRows } from "../../_shared/fetchAllRows.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
 import { takePiQuantity } from "./pi_rounding.ts";
+import { matchDispatchLots } from "./pi_dispatch_lot.ts";
 import { getMtsMachineStorageLocationIds } from "../../_shared/mtsMachineLocations.ts";
 import { resolveUserDisplayNames } from "../../_shared/resolveUserDisplayNames.ts";
 import { errorResponse, okResponse } from "../response.ts";
@@ -505,6 +506,7 @@ export async function getBookSnapshotsForMaterial(
   let pkoByDocId = new Map<string, string>();
   let openingPkoByLedgerBatchKey = new Map<string, string>();
   let uniqueDirectPkoIdByBatch = new Map<string, string | null>();
+  const dispatchPkoByRow = new Map<JsonRecord, string>();
   const directPkoIdForRow = (row: JsonRecord): string | null => {
     const documentId = toTrimmedString(row.stock_document_id);
     const batchNumber = toTrimmedString(row.batch_number);
@@ -579,8 +581,50 @@ export async function getBookSnapshotsForMaterial(
 
       // Sales/dispatch OUT rows normally do not carry PACK_PO on their own stock
       // document. When a batch was received from exactly one Packing PO, inherit
-      // that lineage so IN and OUT net in the same PID group. Multiple receipt
-      // POs for one batch remain deliberately unresolved rather than guessed.
+      // that lineage so IN and OUT net in the same PID group. With several receipt
+      // POs for one batch, the delivery order line says which one was dispatched.
+      const invoiceIdByDocId = new Map(
+        ((docRows ?? []) as JsonRecord[])
+          .filter((d) => toTrimmedString(d.reference_document_type) === "SALES_INVOICE")
+          .map((d) => [toTrimmedString(d.id), toTrimmedString(d.reference_document_id)]),
+      );
+      const invoiceIds = [...new Set([...invoiceIdByDocId.values()].filter(Boolean))];
+      if (invoiceIds.length > 0) {
+        let invoices: JsonRecord[];
+        let dcLines: JsonRecord[];
+        try {
+          invoices = await fetchInChunks<JsonRecord>(invoiceIds, (chunk) =>
+            serviceRoleClient.schema("erp_procurement").from("sales_invoice")
+              .select("id, dc_id").in("id", chunk));
+          const dcIds = [...new Set(invoices.map((i) => toTrimmedString(i.dc_id)).filter(Boolean))];
+          dcLines = await fetchInChunks<JsonRecord>(dcIds, (chunk) =>
+            serviceRoleClient.schema("erp_procurement").from("delivery_challan_line")
+              .select("dc_id, batch_number, packing_order_id, quantity")
+              .in("dc_id", chunk).eq("material_id", materialId).not("packing_order_id", "is", null));
+        } catch {
+          throw new Error("PI_DISPATCH_LOT_LOOKUP_FAILED");
+        }
+        const invoiceIdByDcId = new Map(invoices.map((i) => [toTrimmedString(i.dc_id), toTrimmedString(i.id)]));
+        const dispatchRows = rows.filter((row) => invoiceIdByDocId.has(toTrimmedString(row.stock_document_id)));
+        const lots = matchDispatchLots(
+          dispatchRows.map((row) => ({
+            invoiceId: invoiceIdByDocId.get(toTrimmedString(row.stock_document_id)) ?? "",
+            batchNumber: toTrimmedString(row.batch_number),
+            direction: toUpperTrimmedString(row.direction),
+            quantity: parseNullableNumber(row.quantity) ?? 0,
+          })),
+          dcLines.map((line) => ({
+            invoiceId: invoiceIdByDcId.get(toTrimmedString(line.dc_id)) ?? "",
+            batchNumber: toTrimmedString(line.batch_number),
+            packingOrderId: toTrimmedString(line.packing_order_id),
+            quantity: parseNullableNumber(line.quantity) ?? 0,
+          })),
+        );
+        dispatchRows.forEach((row, index) => {
+          const lot = lots[index];
+          if (lot) dispatchPkoByRow.set(row, lot);
+        });
+      }
       const pkoIdsByBatch = new Map<string, Set<string>>();
       for (const row of rows) {
         const batchNumber = toTrimmedString(row.batch_number);
@@ -657,7 +701,7 @@ export async function getBookSnapshotsForMaterial(
         const directPkoId = directPkoIdForRow(row);
         const legacyPkoId = uniqueLegacyPackingOrderIdByProcessOrderId.get(toTrimmedString(owner?.id)) || null;
         const batchPkoId = uniqueDirectPkoIdByBatch.get(batchNumber) || null;
-        const pkoId = directPkoId || batchPkoId || legacyPkoId;
+        const pkoId = directPkoId || batchPkoId || dispatchPkoByRow.get(row) || legacyPkoId;
         effectiveBatch = batchNumber;
         effectivePko = pkoId;
         key = `${stockType}::${batchNumber}::${pkoId ?? ""}`;
