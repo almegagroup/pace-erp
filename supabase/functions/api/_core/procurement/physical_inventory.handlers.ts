@@ -18,6 +18,7 @@ import { generateMaterialDocNumber } from "../../_shared/materialDocument.ts";
 import { loadApproverWorkContextIds, matchesApprover, pickScopedApproverRules } from "../../_shared/workflow_scope.ts";
 import { fetchAllRows } from "../../_shared/fetchAllRows.ts";
 import { fetchInChunks } from "../../_shared/chunkedIn.ts";
+import { takePiQuantity } from "./pi_rounding.ts";
 import { getMtsMachineStorageLocationIds } from "../../_shared/mtsMachineLocations.ts";
 import { resolveUserDisplayNames } from "../../_shared/resolveUserDisplayNames.ts";
 import { errorResponse, okResponse } from "../response.ts";
@@ -2133,6 +2134,25 @@ export async function reopenPIDHandler(
   }
 }
 
+// Current stock per company/location/material/stock-type, keyed like the posting loop's rateKey.
+async function fetchCurrentQuantities(
+  companyId: string,
+  keys: Array<{ materialId: string; slocId: string; stockType: string }>,
+): Promise<Map<string, number>> {
+  const quantities = new Map<string, number>();
+  const materialIds = [...new Set(keys.map((key) => key.materialId))];
+  if (materialIds.length === 0) return quantities;
+  const rows = await fetchInChunks<JsonRecord>(materialIds, (idChunk) =>
+    serviceRoleClient.schema("erp_inventory").from("stock_snapshot")
+      .select("material_id, storage_location_id, stock_type_code, quantity")
+      .eq("company_id", companyId).is("batch_id", null).in("material_id", idChunk));
+  for (const row of rows) {
+    const key = `${toTrimmedString(row.material_id)}|${toTrimmedString(row.storage_location_id)}|${toUpperTrimmedString(row.stock_type_code)}`;
+    quantities.set(key, (quantities.get(key) ?? 0) + Number(row.quantity ?? 0));
+  }
+  return quantities;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════════════
 // MI07 — Post Differences (document-wide atomic, §119.9)
 // ═══════════════════════════════════════════════════════════════════════════════════════
@@ -2275,7 +2295,9 @@ export async function postDifferencesHandler(
     const rateMap = await fetchCurrentValuationRates(companyId, rateKeys);
 
     const movements: MovementSpec[] = [];
+    const available = await fetchCurrentQuantities(companyId, rateKeys);
 
+    // DEPENDENT: each line draws down the same running stock, in the order the movements are posted.
     for (const item of batchItems) {
       const differenceQty = parseNullableNumber(item.difference_qty) ?? 0;
       if (differenceQty === 0) continue; // no ledger movement needed — block release for these
@@ -2284,6 +2306,18 @@ export async function postDifferencesHandler(
       const movementType = derivePIMovementType(String(item.stock_type), differenceQty);
       const rateKey = `${toTrimmedString(item.material_id)}|${toTrimmedString(item.storage_location_id)}|${toUpperTrimmedString(item.stock_type)}`;
       const rate = rateMap.get(rateKey) ?? 0;
+      const quantity = takePiQuantity(available, rateKey, differenceQty);
+      if (quantity === 0) {
+        // The whole difference was rounding dust against an empty stock: there is nothing to post,
+        // so square the book figure with the count and let the line behave as zero-difference.
+        const { error: dustError } = await serviceRoleClient
+          .schema("erp_procurement").from("physical_inventory_item")
+          .update({ book_qty: item.physical_qty })
+          .eq("id", String(item.id)).is("posted_stock_document_id", null);
+        if (dustError) throw new Error("PI_POST_ROUNDING_UPDATE_FAILED");
+        (item as JsonRecord).difference_qty = 0;
+        continue;
+      }
       movements.push({
         line_ref: String(item.id),
         document_number: document.document_number,
@@ -2293,7 +2327,7 @@ export async function postDifferencesHandler(
         company_id: companyId,
         storage_location_id: item.storage_location_id,
         material_id: item.material_id,
-        quantity: Math.abs(differenceQty),
+        quantity: Math.abs(quantity),
         base_uom_code: item.base_uom_code,
         unit_value: rate,
         stock_type_code: item.stock_type,
