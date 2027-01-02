@@ -21,6 +21,7 @@ import {
   getCurrentProcurementPlanningStatusByLocation,
   type ProcurementPlanningStockCoverage,
 } from "./planning.handlers.ts";
+import { resolveMovementLots } from "./pi_dispatch_lot.ts";
 
 type JsonRecord = Record<string, unknown>;
 type StockReportHandlerContext = {
@@ -158,46 +159,29 @@ function resolveMaterialLabel(material: JsonRecord | undefined): string {
   return toTrimmedString(material?.material_name) || toTrimmedString(material?.external_code) || toTrimmedString(material?.pace_code);
 }
 
-type SalesInvoicePackingDetail = {
+type MovementPackingDetail = {
   batch_number: string | null;
   po_number: string | null;
   fill_qty_per_pack: number | null;
 };
 
-// A sales invoice line retains its DC line, which retains the Packing PO and
-// batch. This lets the ledger report accurately display both for older P601
-// entries posted before the movement itself started carrying batch_number.
-async function buildSalesInvoicePackingMap(docs: JsonRecord[]): Promise<Map<string, SalesInvoicePackingDetail>> {
-  const invoiceIds = [...new Set(docs
-    .filter((doc) => toTrimmedString(doc.reference_document_type).toUpperCase() === "SALES_INVOICE")
-    .map((doc) => toTrimmedString(doc.reference_document_id))
-    .filter(Boolean))];
-  if (invoiceIds.length === 0) return new Map();
-
-  const invoiceLines = await fetchInChunks<JsonRecord>(invoiceIds, (chunk) => serviceRoleClient
-    .schema("erp_procurement").from("sales_invoice_line")
-    .select("invoice_id, line_number, dc_line_id").in("invoice_id", chunk));
-  const dcLineIds = [...new Set(invoiceLines.map((line) => toTrimmedString(line.dc_line_id)).filter(Boolean))];
-  if (dcLineIds.length === 0) return new Map();
-
-  const dcLines = await fetchInChunks<JsonRecord>(dcLineIds, (chunk) => serviceRoleClient
-    .schema("erp_procurement").from("delivery_challan_line")
-    .select("id, batch_number, packing_order_id").in("id", chunk));
-  const pkoIds = [...new Set(dcLines.map((line) => toTrimmedString(line.packing_order_id)).filter(Boolean))];
-  const packingOrders = pkoIds.length > 0
-    ? await fetchInChunks<JsonRecord>(pkoIds, (chunk) => serviceRoleClient
-      .schema("erp_production").from("packing_order")
-      .select("id, po_number, fill_qty_per_pack").in("id", chunk))
-    : [];
-  const dcLineById = new Map(dcLines.map((line) => [toTrimmedString(line.id), line]));
+// Packing PO of each dispatch / PID-adjustment ledger row (see pi_dispatch_lot.ts),
+// shared by IN02, IN03 and the IN13 lot picker so they always agree.
+async function buildMovementPackingMap(
+  ledgerRows: JsonRecord[],
+  docMap: Map<string, JsonRecord>,
+): Promise<Map<JsonRecord, MovementPackingDetail>> {
+  const lots = await resolveMovementLots(ledgerRows, docMap);
+  const pkoIds = [...new Set([...lots.values()].map((lot) => lot.packingOrderId))];
+  const packingOrders = await fetchInChunks<JsonRecord>(pkoIds, (chunk) => serviceRoleClient
+    .schema("erp_production").from("packing_order")
+    .select("id, po_number, fill_qty_per_pack").in("id", chunk));
   const pkoById = new Map(packingOrders.map((row) => [toTrimmedString(row.id), row]));
-  const details = new Map<string, SalesInvoicePackingDetail>();
-  for (const line of invoiceLines) {
-    const dcLine = dcLineById.get(toTrimmedString(line.dc_line_id));
-    if (!dcLine) continue;
-    const pko = pkoById.get(toTrimmedString(dcLine.packing_order_id));
-    details.set(`${toTrimmedString(line.invoice_id)}:${toTrimmedString(line.line_number)}`, {
-      batch_number: toTrimmedString(dcLine.batch_number) || null,
+  const details = new Map<JsonRecord, MovementPackingDetail>();
+  for (const [row, lot] of lots) {
+    const pko = pkoById.get(lot.packingOrderId);
+    details.set(row, {
+      batch_number: lot.batchNumber || null,
       po_number: toTrimmedString(pko?.po_number) || null,
       fill_qty_per_pack: pko ? Number(pko.fill_qty_per_pack ?? 0) || null : null,
     });
@@ -505,19 +489,17 @@ export async function getStockLotBalances(params: {
       .select("id, document_number, item_number, source_lot_ref, reference_document_type, reference_document_number, reference_document_id")
       .in("id", idChunk));
   const docMap = new Map(docRows.map((row) => [toTrimmedString(row.id), row]));
-  const [openingLotMap, openingPoTypeMap, salesReturnLotMap, salesInvoicePackingMap, mtsFgMaterialIds] = await Promise.all([
+  const [openingLotMap, openingPoTypeMap, salesReturnLotMap, movementPackingMap, mtsFgMaterialIds] = await Promise.all([
     buildOpeningStockLotMap(docRows),
     buildOpeningStockPoTypeMap(docRows),
     buildSalesReturnLotMap(docRows),
-    buildSalesInvoicePackingMap(docRows),
+    buildMovementPackingMap(ledgerRows, docMap),
     params.materialType === "FG" ? loadMtsFgMaterialIds(params.companyId, [params.materialId]) : Promise.resolve(new Set<string>()),
   ]);
   const batchPoMap = buildBatchPoMap(ledgerRows, docMap, openingLotMap, salesReturnLotMap);
   const resolved = ledgerRows.map((row) => {
     const doc = docMap.get(toTrimmedString(row.stock_document_id));
-    const invoicePacking = toTrimmedString(doc?.reference_document_type).toUpperCase() === "SALES_INVOICE"
-      ? salesInvoicePackingMap.get(`${toTrimmedString(doc?.reference_document_id)}:${toTrimmedString(doc?.item_number)}`)
-      : null;
+    const invoicePacking = movementPackingMap.get(row);
     const poNumber = params.materialType === "FG"
       ? invoicePacking?.po_number || resolveLotRef(doc, params.materialId, toTrimmedString(row.batch_number) || null, openingLotMap, salesReturnLotMap, batchPoMap)
       : "";
@@ -1031,7 +1013,7 @@ export async function getStockLedgerReportHandler(
     }
     const openingLotMap = await buildOpeningStockLotMap(stockDocRows);
     const salesReturnLotMap = await buildSalesReturnLotMap(stockDocRows);
-    const salesInvoicePackingMap = await buildSalesInvoicePackingMap(stockDocRows);
+    const movementPackingMap = await buildMovementPackingMap(ledgerRows, docMap);
     // Found live 2026-09-03 -- see resolveLotRef's own comment (same fix as
     // getCurrentStockHandler/IN03 below).
     const batchPoMap = buildBatchPoMap(ledgerRows, docMap, openingLotMap, salesReturnLotMap);
@@ -1050,7 +1032,8 @@ export async function getStockLedgerReportHandler(
       }
       const material = materialMap.get(row.material_id);
       if (toTrimmedString(material?.material_type) === "FG") {
-        const poNumber = resolveLotRef(doc, row.material_id, row.batch_number, openingLotMap, salesReturnLotMap, batchPoMap);
+        const poNumber = movementPackingMap.get(row)?.po_number
+          || resolveLotRef(doc, row.material_id, row.batch_number, openingLotMap, salesReturnLotMap, batchPoMap);
         if (poNumber) fgPoNumbers.add(poNumber);
       }
       const packCode = toTrimmedString(material?.pack_code);
@@ -1217,11 +1200,9 @@ export async function getStockLedgerReportHandler(
       const materialType = toTrimmedString(material?.material_type);
       const materialLabel = resolveMaterialLabel(material) || "—";
       const documentName = toTrimmedString(material?.document_name) || null;
+      const invoicePacking = movementPackingMap.get(row);
       const refType = toTrimmedString(doc?.reference_document_type).toUpperCase();
       const refId = toTrimmedString(doc?.reference_document_id);
-      const invoicePacking = refType === "SALES_INVOICE"
-        ? salesInvoicePackingMap.get(`${refId}:${toTrimmedString(doc?.item_number)}`)
-        : null;
       // Signed: negative for OUT, positive for IN (posted_quantity/posted_value are GENERATED
       // columns on stock_ledger -- see feasibility doc Section 124). pack_quantity below is a
       // straight division of baseQuantity, so it inherits the correct sign too.
@@ -1637,10 +1618,9 @@ export async function getCurrentStockHandler(
       const openingLotMap = await buildOpeningStockLotMap(docRows);
       const openingPoTypeMap = await buildOpeningStockPoTypeMap(docRows);
       const salesReturnLotMap = await buildSalesReturnLotMap(docRows);
-      // A sales issue's immutable stock row carries the invoice and item number, while its
-      // actual Packing PO lives on the invoice line's DC line. Reuse IN02's exact lineage
-      // instead of assigning a multi-PO batch's issue to whichever PO happens to be first.
-      const salesInvoicePackingMap = await buildSalesInvoicePackingMap(docRows);
+      // A dispatch or PID row doesn't name its Packing PO; without this a multi-PO
+      // batch's issue lands on whichever PO happens to be first.
+      const movementPackingMap = await buildMovementPackingMap(typedLedgerRows, docMap);
       // Found live 2026-09-03 -- see resolveLotRef's own comment. Without
       // this, any posting whose reference_document_type isn't PACK_PO/OS
       // (an IN13 Stock Status Change approval, in the case that surfaced
@@ -1652,10 +1632,7 @@ export async function getCurrentStockHandler(
         typedLedgerRows
           .map((row) => {
             const stockDocument = docMap.get(toTrimmedString(row.stock_document_id));
-            const invoicePacking = toTrimmedString(stockDocument?.reference_document_type).toUpperCase() === "SALES_INVOICE"
-              ? salesInvoicePackingMap.get(`${toTrimmedString(stockDocument?.reference_document_id)}:${toTrimmedString(stockDocument?.item_number)}`)
-              : null;
-            return invoicePacking?.po_number || resolveLotRef(
+            return movementPackingMap.get(row)?.po_number || resolveLotRef(
               stockDocument,
               toTrimmedString(row.material_id),
               toTrimmedString(row.batch_number) || null,
@@ -1697,10 +1674,7 @@ export async function getCurrentStockHandler(
           : -Number(ledger.quantity ?? 0);
         const batchNumber = toTrimmedString(ledger.batch_number) || null;
         const stockDocument = docMap.get(toTrimmedString(ledger.stock_document_id));
-        const invoicePacking = toTrimmedString(stockDocument?.reference_document_type).toUpperCase() === "SALES_INVOICE"
-          ? salesInvoicePackingMap.get(`${toTrimmedString(stockDocument?.reference_document_id)}:${toTrimmedString(stockDocument?.item_number)}`)
-          : null;
-        const resolvedPoNumber = invoicePacking?.po_number || resolveLotRef(
+        const resolvedPoNumber = movementPackingMap.get(ledger)?.po_number || resolveLotRef(
           stockDocument,
           materialId,
           batchNumber,
