@@ -13,6 +13,7 @@ import { okResponse, errorResponse } from "../response.ts";
 import type { OmHandlerContext } from "./shared.ts";
 import { canMaintainCompanyResource } from "../../_shared/companyResourceAccess.ts";
 import { assertCompanyScope } from "../../_shared/companyScope.ts";
+import { fetchAllRows } from "../../_shared/fetchAllRows.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -685,38 +686,49 @@ export async function listMaterialsHandler(
         return okResponse({ data: [], total: 0 }, ctx.request_id, req);
       }
 
-      let scopedQuery = serviceRoleClient
-        .schema("erp_master")
-        .from("material_master")
-        .select("id,pace_code,external_code,material_name,document_name,short_name,material_type,material_category,base_uom_code,purchase_uom_code,issue_uom_code,hsn_code,status,created_at")
-        .order("material_type", { ascending: true })
-        .order("material_name", { ascending: true });
-      if (materialType) scopedQuery = scopedQuery.eq("material_type", materialType);
-      if (statusFilter) scopedQuery = scopedQuery.eq("status", statusFilter);
-      if (search) scopedQuery = scopedQuery.or(`pace_code.ilike.%${search}%,material_name.ilike.%${search}%,external_code.ilike.%${search}%`);
-
-      const { data: candidateRows, error: candidateError } = await scopedQuery;
-      if (candidateError) throw new Error("OM_MATERIAL_LIST_FAILED");
-      const matchedRows = ((candidateRows ?? []) as Array<Record<string, unknown>>).filter((row) => mappedIds.has(String(row.id)));
+      // Paged: a plain select stops at 1000 rows, and the list is ordered by type, so once the
+      // master passed 1000 the SFG materials at the end silently vanished from every picker.
+      const candidateRows = await fetchAllRows<Record<string, unknown>>((from, to) => {
+        let scopedQuery = serviceRoleClient
+          .schema("erp_master")
+          .from("material_master")
+          .select("id,pace_code,external_code,material_name,document_name,short_name,material_type,material_category,base_uom_code,purchase_uom_code,issue_uom_code,hsn_code,status,created_at")
+          .order("material_type", { ascending: true })
+          .order("material_name", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to);
+        if (materialType) scopedQuery = scopedQuery.eq("material_type", materialType);
+        if (statusFilter) scopedQuery = scopedQuery.eq("status", statusFilter);
+        if (search) scopedQuery = scopedQuery.or(`pace_code.ilike.%${search}%,material_name.ilike.%${search}%,external_code.ilike.%${search}%`);
+        return scopedQuery;
+      });
+      const matchedRows = candidateRows.filter((row) => mappedIds.has(String(row.id)));
       const pagedRows = matchedRows.slice(offset, offset + limit);
       return okResponse({ data: pagedRows, total: matchedRows.length }, ctx.request_id, req);
     }
 
-    let query = serviceRoleClient
-      .schema("erp_master")
-      .from("material_master")
-      .select("id,pace_code,external_code,material_name,document_name,short_name,material_type,material_category,base_uom_code,purchase_uom_code,issue_uom_code,hsn_code,status,created_at", { count: "exact" })
-      .order("material_type", { ascending: true })
-      .order("material_name", { ascending: true })
-      .range(offset, offset + limit - 1);
-
-    if (materialType) query = query.eq("material_type", materialType);
-    if (statusFilter) query = query.eq("status", statusFilter);
-    if (search) query = query.or(`pace_code.ilike.%${search}%,material_name.ilike.%${search}%,external_code.ilike.%${search}%`);
-
-    const { data, error, count } = await query;
-    if (error) throw new Error("OM_MATERIAL_LIST_FAILED");
-    return okResponse({ data: data ?? [], total: count ?? 0 }, ctx.request_id, req);
+    // Also paged, for callers that ask for more than one PostgREST page.
+    let total = 0;
+    const data = await fetchAllRows<Record<string, unknown>>(async (from, to) => {
+      const start = offset + from;
+      const end = offset + Math.min(to, limit - 1);
+      if (start > end) return { data: [], error: null };
+      let query = serviceRoleClient
+        .schema("erp_master")
+        .from("material_master")
+        .select("id,pace_code,external_code,material_name,document_name,short_name,material_type,material_category,base_uom_code,purchase_uom_code,issue_uom_code,hsn_code,status,created_at", { count: "exact" })
+        .order("material_type", { ascending: true })
+        .order("material_name", { ascending: true })
+        .order("id", { ascending: true })
+        .range(start, end);
+      if (materialType) query = query.eq("material_type", materialType);
+      if (statusFilter) query = query.eq("status", statusFilter);
+      if (search) query = query.or(`pace_code.ilike.%${search}%,material_name.ilike.%${search}%,external_code.ilike.%${search}%`);
+      const page = await query;
+      total = page.count ?? total;
+      return page;
+    });
+    return okResponse({ data, total }, ctx.request_id, req);
   } catch (err) {
     const code = (err as Error).message || "OM_MATERIAL_LIST_FAILED";
     const status = code === "OM_ADMIN_REQUIRED" ? 403 : 500;
