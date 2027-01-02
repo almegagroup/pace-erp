@@ -303,7 +303,7 @@ export const finalizePackingOrder = (id, body, poType) => fetchProd(
   `/api/production/packing-orders/${id}/${poType === "PTEST" ? "finalize-mtest" : "finalize"}`,
   body,
 );
-export const reversePackingOrder = (id) => fetchProd("POST", `/api/production/packing-orders/${id}/reverse`);
+export const reversePackingOrder = (id, body) => fetchProd("POST", `/api/production/packing-orders/${id}/reverse`, body);
 export const correctPackingOrder = (id, body) => fetchProd("POST", `/api/production/packing-orders/${id}/correct`, body);
 export const getFgStockBreakdown = (p) => fetchProd("GET", "/api/production/fg-stock-breakdown", undefined, p);
 

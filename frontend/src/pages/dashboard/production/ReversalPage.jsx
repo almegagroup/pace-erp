@@ -245,6 +245,7 @@ export default function ReversalPage() {
   const [poNumberInput, setPoNumberInput] = useState("");
   const [submittedPoNumber, setSubmittedPoNumber] = useState("");
   const [reason, setReason] = useState("");
+  const [openingMode, setOpeningMode] = useState("");
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState(null);
 
@@ -293,6 +294,7 @@ export default function ReversalPage() {
 
   useEffect(() => {
     setReason("");
+    setOpeningMode("");
     setResult(null);
   }, [po?.id]);
 
@@ -330,7 +332,8 @@ export default function ReversalPage() {
   }, [lookupQ.error, lookupQ.isFetching, matchType, submittedPoNumber]);
 
   const alreadyReversed = po?.status === "REVERSED";
-  const canReverse = Boolean(po && !alreadyReversed && (isProcess ? reason.trim() : true));
+  const isOpeningEntry = !isProcess && Boolean(po?.is_opening_entry);
+  const canReverse = Boolean(po && !alreadyReversed && (isProcess ? reason.trim() : !isOpeningEntry || openingMode));
 
   async function handleReverse() {
     if (!po || alreadyReversed) return;
@@ -339,7 +342,11 @@ export default function ReversalPage() {
       title: `Reverse this ${isProcess ? "Process" : "Packing"} PO?`,
       message: isMts
         ? "This reverses this MTS batch and every linked Packing PO in one action, releases the batch number, and cannot be undone."
-        : "This cancels open reservations and reverses any posted stock. This cannot be undone.",
+        : openingMode === "UNPACK"
+          ? "The FG stock of this Packing PO goes back to SFG. This cannot be undone."
+          : openingMode === "ENTRY_ERROR"
+            ? "Only this entry is removed; stock does not change. This cannot be undone."
+            : "This cancels open reservations and reverses any posted stock. This cannot be undone.",
       confirmLabel: "Reverse",
     });
     if (!confirmed) return;
@@ -352,7 +359,7 @@ export default function ReversalPage() {
         qc.invalidateQueries({ queryKey: ["process-orders"] });
         if (isMts) qc.invalidateQueries({ queryKey: ["pack-orders"] });
       } else {
-        await reversePackingOrder(po.id);
+        await reversePackingOrder(po.id, isOpeningEntry ? { opening_mode: openingMode } : undefined);
         toast("Packing PO reversed.");
         qc.invalidateQueries({ queryKey: ["pack-orders"] });
       }
@@ -465,6 +472,18 @@ export default function ReversalPage() {
                 onChange={(event) => setReason(event.target.value)}
                 placeholder="Reason is mandatory before Reverse is enabled"
               />
+            </div>
+          ) : null}
+
+          {!alreadyReversed && isOpeningEntry ? (
+            <div className="mt-4 flex flex-col gap-2 text-sm">
+              <span className="text-xs font-medium text-slate-600">Opening stock entry <span className="text-rose-500">*</span></span>
+              {[["UNPACK", "Unpacking: FG goes back to SFG"], ["ENTRY_ERROR", "Wrong entry: stock stays"]].map(([value, label]) => (
+                <label key={value} className="flex items-center gap-2">
+                  <input type="radio" name="opening-mode" checked={openingMode === value} onChange={() => setOpeningMode(value)} />
+                  {label}
+                </label>
+              ))}
             </div>
           ) : null}
 

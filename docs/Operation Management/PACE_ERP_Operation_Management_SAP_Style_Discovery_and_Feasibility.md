@@ -26381,3 +26381,18 @@ Summary tab adds Base Qty (SUMIFS) and Base UoM after Audit Qty; a group with an
 ### 149.7 Summary order (business owner, 2026-12-31)
 Summary rows are in ascending order like a pivot: Item Name, then Batch, Packing PO, UoM, Status.
 
+
+---
+
+## 150. Reversing an opening-stock Packing PO — "unpack" or "wrong entry" (LOCKED 2027-01-02, business owner)
+
+A PR23 (opening) Packing PO never moves stock: its FG came from Opening Stock. Reversal (PR15) therefore asks which is meant:
+
+| Choice | Stock | PO |
+|---|---|---|
+| Unpacking | Whatever is still held as this PO's FG (per location and stock type) goes P102 out of FG and P262 into the SFG batch, at the SFG line's location, same stock type, same value | REVERSED |
+| Wrong entry | Unchanged | REVERSED |
+
+- The choice is mandatory for an opening entry; a normal Packing PO reverses as before.
+- Unpack is one transaction (`post_document` + `complete_pack_po_action`).
+- The existing dispatch / FO-mapping blockers apply first; an active PID also blocks it. PM is not returned (opening never consumed it).

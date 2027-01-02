@@ -31,6 +31,7 @@ import {
 import { generateGlobalDocNumber } from "./production.utils.ts";
 import { findFirstPhysicalInventoryBlock } from "../../_shared/physicalInventoryBlock.ts";
 import { fetchPackingOrderFoCapacities } from "./packing_order_fo_capacity.reader.ts";
+import { isOpeningEntryPackingOrder, unpackOpeningPackingOrder } from "./packing_opening_unpack.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -1530,6 +1531,7 @@ export async function getPackingOrderHandler(req: Request, ctx: ProdHandlerConte
     return okResponse({
       data: {
         ...poRow,
+        is_opening_entry: await isOpeningEntryPackingOrder(poRow),
         material: poMaterialMap.get(String(poRow.material_id ?? "")) ?? null,
         machine: machineMap.get(String(poRow.machine_id ?? "")) ?? null,
         lines: lineRows.map((line) => ({
@@ -2875,6 +2877,14 @@ export async function reversePackingOrderHandler(req: Request, ctx: ProdHandlerC
         `This Packing PO ${reverseBlockers.join(" and ")}, then retry the reversal.`);
     }
 
+    // An opening-stock entry never moved stock, so the user has to say what "reverse" means here.
+    const openingEntry = await isOpeningEntryPackingOrder(poData);
+    const openingMode = toUpperTrimmedString((await parseBody(req)).opening_mode);
+    if (openingEntry && openingMode !== "UNPACK" && openingMode !== "ENTRY_ERROR") {
+      return packErr(req, ctx, "PROD_PACK_OPENING_MODE_REQUIRED", 400,
+        "Choose whether you are unpacking this stock or removing a wrong entry.");
+    }
+
     const reverseNow = new Date().toISOString();
     const { error: cancelReservationErr } = await serviceRoleClient
       .schema("erp_production")
@@ -2987,6 +2997,9 @@ export async function reversePackingOrderHandler(req: Request, ctx: ProdHandlerC
           referenceDocumentId: String(poData.id),
         });
       }
+
+      // FG back to SFG, and REVERSED status, in one transaction.
+      if (openingEntry && openingMode === "UNPACK") await unpackOpeningPackingOrder(poData, ctx.auth_user_id);
 
       // §83.4.1-addendum: mirrors process_order.reverse's own reco-void step
       // (§104's "CORS behavior = append, not reset-in-place") — a fully
