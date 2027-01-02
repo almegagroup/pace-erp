@@ -31,7 +31,6 @@ import { useErpScreenHotkeys } from "../../../../hooks/useErpScreenHotkeys.js";
 import { useScreenBackInterceptor } from "../../../../hooks/useScreenBackInterceptor.js";
 import { openScreen } from "../../../../navigation/screenStackEngine.js";
 import { OPERATION_SCREENS } from "../../../../navigation/screens/projects/operationModule/operationScreens.js";
-import { downloadCsvFile } from "../../../../shared/downloadTabularFile.js";
 import {
   listPIDifferences,
   searchPIBatchNumbers,
@@ -137,6 +136,47 @@ function getColumnFilterText(column, row) {
   if (typeof column.copyValue === "function") return String(column.copyValue(row) ?? "");
   const raw = row?.[column.key];
   return raw == null ? "" : String(raw);
+}
+
+// Excel export: quantity/value columns go out as real numbers (so they can be
+// summed), with the same gain/loss and status colours the grid shows.
+const EXCEL_NUMBER_FORMATS = {
+  book_qty: "0.0000",
+  physical_qty: "0.0000",
+  difference_qty: "0.0000;-0.0000",
+  difference_pct: "0.##",
+  difference_value: "0.00;-0.00",
+  entry_book_qty: "0.####",
+  entry_physical_qty: "0.####",
+  entry_difference_qty: "0.####;-0.####",
+};
+const EXCEL_SIGNED_KEYS = new Set(["difference_qty", "difference_pct", "difference_value", "entry_difference_qty"]);
+const EXCEL_STATUS_STYLE = {
+  POSTED: { text: "Posted", fontArgb: "FF065F46" },
+  CANCELLED: { text: "Cancelled", fontArgb: "FF475569" },
+  PENDING: { text: "Pending", fontArgb: "FF92400E" },
+};
+
+function getExcelCellValue(row, column) {
+  if (column.key === "status_label") return EXCEL_STATUS_STYLE[row.status_label]?.text ?? "Pending";
+  if (EXCEL_NUMBER_FORMATS[column.key]) {
+    const raw = row?.[column.key];
+    if (raw === null || raw === undefined || raw === "") return "";
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : raw;
+  }
+  return getColumnFilterText(column, row);
+}
+
+function getExcelCellColor(row, column) {
+  if (column.key === "status_label") {
+    return { fontArgb: (EXCEL_STATUS_STYLE[row.status_label] ?? EXCEL_STATUS_STYLE.PENDING).fontArgb, bold: true };
+  }
+  if (!EXCEL_SIGNED_KEYS.has(column.key)) return null;
+  const value = Number(row?.[column.key]);
+  if (value < 0) return { fontArgb: "FFBE123C", bold: true };
+  if (value > 0) return { fontArgb: "FF047857", bold: true };
+  return null;
 }
 
 export default function PIDifferenceReportPage() {
@@ -271,14 +311,33 @@ export default function PIDifferenceReportPage() {
     return rows.filter((row) => gridColumns.some((column) => getColumnFilterText(column, row).toLowerCase().includes(needle)));
   }, [rows, gridColumns, globalSearch]);
 
-  function handleExport() {
+  const [exporting, setExporting] = useState(false);
+  async function handleExport() {
     if (filteredRows.length === 0) return;
-    downloadCsvFile({
-      fileName: `mi20_pi_differences_${dateFrom || "from"}_${dateTo || "to"}.csv`,
-      columns: gridColumns.map((column) => ({ key: column.key, label: column.label })),
-      // Exports whatever the search box currently shows, matching IN02's own convention.
-      rows: filteredRows,
-    });
+    setExporting(true);
+    try {
+      // Dynamic import — exceljs only loads once Export is actually clicked.
+      const { downloadColoredExcelFile } = await import("../../../../shared/downloadColoredExcelFile.js");
+      await downloadColoredExcelFile({
+        fileName: `mi20_pi_differences_${dateFrom || "from"}_${dateTo || "to"}.xlsx`,
+        sheetName: "PI Differences",
+        columns: gridColumns.map((column) => ({
+          key: column.key,
+          label: column.label,
+          width: column.width,
+          align: EXCEL_NUMBER_FORMATS[column.key] ? "right" : column.align,
+          numFmt: EXCEL_NUMBER_FORMATS[column.key],
+        })),
+        // Exports whatever the search box currently shows, matching IN02's own convention.
+        rows: filteredRows,
+        getCellValue: getExcelCellValue,
+        getCellColor: getExcelCellColor,
+      });
+    } catch (exportError) {
+      setError(exportError instanceof Error ? exportError.message : "PI_DIFFERENCE_EXPORT_FAILED");
+    } finally {
+      setExporting(false);
+    }
   }
 
   function openPidDetail(row) {
@@ -307,7 +366,7 @@ export default function PIDifferenceReportPage() {
           : [
               { key: "back", label: "Back To Filters", tone: "neutral", hint: "Esc", onClick: () => setPage(1) },
               { key: "columns", label: "Columns", onClick: () => setColumnsOpen(true) },
-              { key: "export", label: "Export Excel", onClick: handleExport, disabled: filteredRows.length === 0 },
+              { key: "export", label: exporting ? "Exporting..." : "Export Excel", onClick: () => void handleExport(), disabled: exporting || filteredRows.length === 0 },
               { key: "refresh", label: reportQuery.isFetching ? "Searching..." : "Search Again", tone: "primary", hint: "F8", onClick: () => void handleSearch() },
             ]
       }
